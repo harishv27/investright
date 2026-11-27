@@ -7,6 +7,7 @@ tool to call and when, then explains the results in natural language.
 
 import json
 import time
+from typing import Iterator
 
 from groq import Groq
 import requests
@@ -198,28 +199,30 @@ Rules you must always follow:
 """
 
 
+TONE_NOTES = {
+    "straight": "",
+    "encourage": "\nTone: warm and encouraging. Acknowledge progress and use a friendly coaching "
+                 "voice, but keep every number exactly as the tools returned it.",
+}
+
+MAX_TOOL_ROUNDS = 6
+
+UNCONFIGURED_MESSAGE = (
+    "The AI advisor isn't configured yet. Add a GROQ_API_KEY to the backend's .env file to enable this feature."
+)
+
+
 def normalize_indian_currency(text: str) -> str:
     return (text.replace("$", "₹").replace("USD", "INR").replace("usd", "inr")
             .replace("dollars", "rupees").replace("Dollars", "Rupees"))
 
 
-def run_agent(
-    user_message: str,
-    user_context: dict,
-    conversation_history: list = None,
-    retrieval_sources: list[dict] = None,
-) -> dict:
-    if client is None:
-        return {
-            "answer": "The AI advisor isn't configured yet. Add a GROQ_API_KEY "
-                      "to the backend's .env file to enable this feature.",
-            "tool_trace": [],
-            "retrieval_sources": retrieval_sources or [],
-            "latency_ms": 0.0,
-            "total_tokens": 0,
-        }
+def _system_prompt(tone: str) -> str:
+    return SYSTEM_PROMPT + TONE_NOTES.get(tone, "")
 
-    messages = conversation_history[:] if conversation_history else []
+
+def _build_messages(user_message: str, user_context: dict, conversation_history: list | None) -> list[dict]:
+    messages = list(conversation_history or [])
     messages.append({
         "role": "user",
         "content": f"Authoritative user context: {json.dumps(user_context)}\n\n"
@@ -227,68 +230,172 @@ def run_agent(
                    f"override memories. Retrieved context: {json.dumps(user_context.get('retrieved_memories', []))}\n\n"
                    f"User's question: {user_message}",
     })
+    return messages
 
+
+def _create_completion(messages: list[dict], tone: str, stream: bool):
+    kwargs = dict(
+        model=settings.groq_model,
+        max_tokens=1024,
+        temperature=0.2,
+        messages=[{"role": "system", "content": _system_prompt(tone)}, *messages],
+        stream=stream,
+    )
+    tools = [{"type": "function", "function": {
+        "name": tool["name"],
+        "description": tool["description"],
+        "parameters": tool["input_schema"],
+    }} for tool in TOOLS]
+    try:
+        return client.chat.completions.create(tools=tools, **kwargs)
+    except Exception as err:
+        if "tool" in str(err).lower():
+            return client.chat.completions.create(**kwargs)
+        raise
+
+
+def _execute_tool(function_name: str, raw_arguments: str) -> tuple[dict, dict]:
+    """Run one deterministic tool. Returns (result for the model, trace entry)."""
+    fn = TOOL_IMPLEMENTATIONS.get(function_name)
+    try:
+        if fn is None:
+            raise ValueError(f"Unknown tool {function_name}")
+        tool_input = json.loads(raw_arguments or "{}")
+        result = fn(**tool_input)
+        return result, {"tool": function_name, "input": tool_input, "output": result}
+    except Exception as exc:
+        return {"error": str(exc)}, {"tool": function_name, "input": raw_arguments, "error": str(exc)}
+
+
+def run_agent(
+    user_message: str,
+    user_context: dict,
+    conversation_history: list = None,
+    retrieval_sources: list[dict] = None,
+    tone: str = "straight",
+) -> dict:
+    if client is None:
+        return {
+            "answer": UNCONFIGURED_MESSAGE,
+            "tool_trace": [],
+            "retrieval_sources": retrieval_sources or [],
+            "latency_ms": 0.0,
+            "total_tokens": 0,
+        }
+
+    messages = _build_messages(user_message, user_context, conversation_history)
     tool_trace = []
     total_tokens = 0
     start_time = time.perf_counter()
 
-    while True:
-        try:
-            response = client.chat.completions.create(
-                model=settings.groq_model,
-                max_tokens=1024,
-                temperature=0.2,
-                messages=[{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-                tools=[{"type": "function", "function": {
-                    "name": tool["name"],
-                    "description": tool["description"],
-                    "parameters": tool["input_schema"],
-                }} for tool in TOOLS],
-            )
-        except Exception as err:
-            if "tool" in str(err).lower():
-                response = client.chat.completions.create(
-                    model=settings.groq_model,
-                    max_tokens=1024,
-                    temperature=0.2,
-                    messages=[{"role": "system", "content": SYSTEM_PROMPT}, *messages],
-                )
-            else:
-                raise
+    for _ in range(MAX_TOOL_ROUNDS):
+        response = _create_completion(messages, tone, stream=False)
         usage = getattr(response, "usage", None)
         if usage is not None:
             total_tokens += getattr(usage, "total_tokens", 0) or 0
 
         message = response.choices[0].message
         tool_calls = message.tool_calls or []
-
         if not tool_calls:
-            return {
-                "answer": normalize_indian_currency(message.content or ""),
-                "tool_trace": tool_trace,
-                "retrieval_sources": retrieval_sources or [],
-                "latency_ms": round((time.perf_counter() - start_time) * 1000, 2),
-                "total_tokens": total_tokens,
-            }
+            break
 
         messages.append(message.model_dump(exclude_none=True))
-
-        tool_results = []
         for tool_call in tool_calls:
-            function = tool_call.function
-            fn = TOOL_IMPLEMENTATIONS.get(function.name)
-            try:
-                tool_input = json.loads(function.arguments)
-                result = fn(**tool_input) if fn else {"error": f"Unknown tool {function.name}"}
-                tool_trace.append({"tool": function.name, "input": tool_input, "output": result})
-            except Exception as e:
-                result = {"error": str(e)}
-                tool_trace.append({"tool": function.name, "input": function.arguments, "error": str(e)})
+            result, trace = _execute_tool(tool_call.function.name, tool_call.function.arguments)
+            tool_trace.append(trace)
+            messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": json.dumps(result)})
+    else:
+        message = None
 
-            tool_results.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
-                "content": json.dumps(result),
+    answer = (message.content or "") if message is not None else (
+        "I couldn't finish that request. Try asking a narrower question."
+    )
+    return {
+        "answer": normalize_indian_currency(answer),
+        "tool_trace": tool_trace,
+        "retrieval_sources": retrieval_sources or [],
+        "latency_ms": round((time.perf_counter() - start_time) * 1000, 2),
+        "total_tokens": total_tokens,
+    }
+
+
+def stream_agent(
+    user_message: str,
+    user_context: dict,
+    conversation_history: list = None,
+    retrieval_sources: list[dict] = None,
+    tone: str = "straight",
+) -> Iterator[dict]:
+    """Same loop as `run_agent`, but yields events as the answer is produced.
+
+    Events: `sources`, `tool_start`, `tool_result`, `delta`, then one `done`
+    (or `error`). The `done` event carries the full, currency-normalised answer
+    so the client can replace whatever it assembled from deltas.
+    """
+    yield {"event": "sources", "data": retrieval_sources or []}
+
+    if client is None:
+        yield {"event": "done", "data": {
+            "answer": UNCONFIGURED_MESSAGE, "tool_trace": [], "latency_ms": 0.0, "total_tokens": 0,
+        }}
+        return
+
+    messages = _build_messages(user_message, user_context, conversation_history)
+    tool_trace = []
+    total_tokens = 0
+    start_time = time.perf_counter()
+    answer = ""
+
+    try:
+        for _ in range(MAX_TOOL_ROUNDS):
+            text_parts: list[str] = []
+            pending: dict[int, dict] = {}
+
+            for chunk in _create_completion(messages, tone, stream=True):
+                usage = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
+                if usage is not None:
+                    total_tokens += getattr(usage, "total_tokens", 0) or 0
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                if delta.content:
+                    text_parts.append(delta.content)
+                    yield {"event": "delta", "data": {"text": delta.content.replace("$", "₹")}}
+                for call in delta.tool_calls or []:
+                    slot = pending.setdefault(call.index or 0, {"id": "", "name": "", "arguments": ""})
+                    slot["id"] = call.id or slot["id"]
+                    if call.function:
+                        slot["name"] = call.function.name or slot["name"]
+                        slot["arguments"] += call.function.arguments or ""
+
+            if not pending:
+                answer = "".join(text_parts)
+                break
+
+            messages.append({
+                "role": "assistant",
+                "content": "".join(text_parts) or None,
+                "tool_calls": [
+                    {"id": c["id"], "type": "function",
+                     "function": {"name": c["name"], "arguments": c["arguments"]}}
+                    for c in pending.values()
+                ],
             })
+            for call in pending.values():
+                yield {"event": "tool_start", "data": {"tool": call["name"]}}
+                result, trace = _execute_tool(call["name"], call["arguments"])
+                tool_trace.append(trace)
+                yield {"event": "tool_result", "data": {"tool": call["name"], "ok": "error" not in trace}}
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)})
+        else:
+            answer = "I couldn't finish that request. Try asking a narrower question."
+    except Exception as exc:  # surfaced to the client instead of dropping the stream
+        yield {"event": "error", "data": {"message": f"The advisor stopped unexpectedly: {exc}"}}
+        return
 
-        messages.extend(tool_results)
+    yield {"event": "done", "data": {
+        "answer": normalize_indian_currency(answer),
+        "tool_trace": tool_trace,
+        "latency_ms": round((time.perf_counter() - start_time) * 1000, 2),
+        "total_tokens": total_tokens,
+    }}

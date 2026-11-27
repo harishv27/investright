@@ -3,9 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app import models, schemas, auth
-from app.analytics import calculate_financials
-from app.capacity import adjust_risk_for_capacity, calculate_capacity
-from app.recommendation import match_investment_category
+from app.snapshot import build_snapshot
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -21,11 +19,6 @@ def get_dashboard(
     if not profile:
         raise HTTPException(status_code=404, detail="Complete your financial profile first")
 
-    financials = calculate_financials(profile.income, profile.expenses, profile.planned_investment)
-    capacity = calculate_capacity(
-        profile.income, profile.expenses, profile.savings, profile.planned_investment,
-    )
-
     latest_risk = (
         db.query(models.RiskAssessment)
         .filter(models.RiskAssessment.user_id == current_user.id)
@@ -33,12 +26,12 @@ def get_dashboard(
         .first()
     )
 
+    snapshot = build_snapshot(
+        profile.income, profile.expenses, profile.savings, profile.planned_investment,
+        profile.horizon_years, latest_risk.risk_category if latest_risk else None,
+    )
     response = schemas.DashboardResponse(
-        **financials,
-        capacity_score=capacity["capacity_score"],
-        capacity_category=capacity["capacity_category"],
-        emergency_months=capacity["emergency_months"],
-        capacity_guidance=capacity["guidance"],
+        **snapshot,
         evidence_count=db.query(models.FinancialEvidence).filter(
             models.FinancialEvidence.user_id == current_user.id,
             models.FinancialEvidence.confirmed == 1,
@@ -47,16 +40,6 @@ def get_dashboard(
 
     if latest_risk:
         response.risk_score = latest_risk.score
-        response.risk_category = latest_risk.risk_category
-
-        decision_category, decision_explanation = adjust_risk_for_capacity(
-            latest_risk.risk_category, capacity["capacity_category"],
-        )
-        response.decision_risk_category = decision_category
-        response.decision_risk_explanation = decision_explanation
-        match = match_investment_category(decision_category, profile.horizon_years)
-        response.recommended_category = match["recommended_category"]
-        response.recommendation_rationale = match["rationale"]
 
         latest_recommendation = (
             db.query(models.Recommendation)
@@ -65,15 +48,14 @@ def get_dashboard(
             .first()
         )
         if not latest_recommendation or (
-            latest_recommendation.category != match["recommended_category"]
-            or latest_recommendation.rationale != match["rationale"]
+            latest_recommendation.category != snapshot["recommended_category"]
+            or latest_recommendation.rationale != snapshot["recommendation_rationale"]
         ):
-            rec = models.Recommendation(
+            db.add(models.Recommendation(
                 user_id=current_user.id,
-                category=match["recommended_category"],
-                rationale=match["rationale"],
-            )
-            db.add(rec)
+                category=snapshot["recommended_category"],
+                rationale=snapshot["recommendation_rationale"],
+            ))
             db.commit()
 
     history = (
@@ -88,4 +70,27 @@ def get_dashboard(
         for item in history
     ]
 
+    return response
+
+
+@router.post("/preview", response_model=schemas.DashboardResponse)
+def preview_dashboard(
+    payload: schemas.DashboardPreviewRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """Recalculate the snapshot for hypothetical numbers. Nothing is saved."""
+    latest_risk = (
+        db.query(models.RiskAssessment)
+        .filter(models.RiskAssessment.user_id == current_user.id)
+        .order_by(models.RiskAssessment.created_at.desc())
+        .first()
+    )
+    snapshot = build_snapshot(
+        payload.income, payload.expenses, payload.savings, payload.planned_investment,
+        payload.horizon_years, latest_risk.risk_category if latest_risk else None,
+    )
+    response = schemas.DashboardResponse(**snapshot)
+    if latest_risk:
+        response.risk_score = latest_risk.score
     return response

@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -77,12 +77,12 @@ class ProfileRequest(BaseModel):
 
 
 class ProfileUpdateRequest(BaseModel):
-    income: Optional[float] = None
-    expenses: Optional[float] = None
-    savings: Optional[float] = None
-    planned_investment: Optional[float] = None
+    income: Optional[float] = Field(default=None, gt=0)
+    expenses: Optional[float] = Field(default=None, ge=0)
+    savings: Optional[float] = Field(default=None, ge=0)
+    planned_investment: Optional[float] = Field(default=None, ge=0)
     goal: Optional[str] = None
-    horizon_years: Optional[int] = None
+    horizon_years: Optional[int] = Field(default=None, ge=0, le=60)
 
 
 class ProfileResponse(ProfileRequest):
@@ -138,6 +138,11 @@ class RiskAssessmentResponse(BaseModel):
 # ---------- Dashboard ----------
 
 class DashboardResponse(BaseModel):
+    income: float
+    expenses: float
+    savings: float
+    planned_investment: float
+    horizon_years: int
     monthly_savings: float
     savings_rate_pct: float
     expense_ratio_pct: float
@@ -156,6 +161,15 @@ class DashboardResponse(BaseModel):
     decision_risk_explanation: Optional[str] = None
 
 
+class DashboardPreviewRequest(BaseModel):
+    """Profile numbers to evaluate without saving them."""
+    income: float = Field(gt=0)
+    expenses: float = Field(ge=0)
+    savings: float = Field(ge=0)
+    planned_investment: float = Field(ge=0)
+    horizon_years: int = Field(ge=0, le=60)
+
+
 # ---------- Agent ----------
 
 class AgentQueryRequest(BaseModel):
@@ -166,6 +180,7 @@ class AgentQueryRequest(BaseModel):
                     "Exposed mainly for the RAG comparison experiment; "
                     "production clients should leave this at the default.",
     )
+    tone: Literal["straight", "encourage"] = "straight"
 
 
 class AgentQueryResponse(BaseModel):
