@@ -1,116 +1,84 @@
 # InvestRight
 
-**Evidence-backed financial risk profiling and personalized investment decision support.**
+Evidence-backed financial risk profiling and investment decision support, built as a FastAPI + React app.
 
-InvestRight is a full-stack web application that combines deterministic financial calculations with a retrieval-grounded AI advisor. It separates what a user *says* they can tolerate from what their finances can actually *absorb*, and it shows the evidence behind every recommendation.
+Most risk questionnaires only ask how brave you feel. InvestRight also asks what your finances can actually absorb, caps the recommendation when the two disagree, and shows its working. An AI advisor ("Fin") explains the results in plain language, but every number it quotes comes from deterministic code, not from the model.
 
-This repository holds the application and the research artifacts for the paper *AI-Assisted Financial Risk Profiling and Personalized Investment Decision Support*.
+Live demo: <https://investright-tawny.vercel.app> · Research paper: *AI-Assisted Financial Risk Profiling and Personalized Investment Decision Support* (artifacts in [`results_package/`](results_package/RESEARCH_RESULTS.md)).
 
-> **Disclaimer:** InvestRight is decision support, not licensed financial advice. Investment performance is not guaranteed. Verify fund, fee, tax, and platform information independently.
+> InvestRight is decision support, not licensed financial advice. Returns are never guaranteed. Check fees, taxes and scheme details with the provider before investing.
 
----
+![Overview screen](docs/screenshots/overview.png)
 
-## Table of contents
+*Screenshots use made-up demo data.*
 
-- [Key ideas](#key-ideas)
-- [Features](#features)
-- [Tech stack](#tech-stack)
-- [Repository layout](#repository-layout)
-- [Quick start](#quick-start)
-- [Configuration](#configuration)
-- [API overview](#api-overview)
-- [How the recommendation works](#how-the-recommendation-works)
-- [Testing](#testing)
-- [Research artifacts](#research-artifacts)
-- [Production checklist](#production-checklist)
+## What it does
 
----
+- **Separates willingness from capacity.** A short questionnaire scores risk willingness. A capacity score (emergency-fund months, monthly surplus, planned contributions) measures what you can absorb. If willingness is higher than capacity, the recommendation is capped and the overview shows both results and why.
+- **Live recalculation.** Edit income, expenses, savings or horizon on the Profile screen and the capacity, guardrail and recommended category update as you type. Nothing is saved until you press Save.
+- **A streaming advisor.** Ask Fin answers word by word over server-sent events, shows which calculation it is running, lists the sources behind each answer, and lets you stop or retry. It calls tools for every figure; it cannot do arithmetic of its own.
+- **Retrieval-grounded memory.** Your saved profile is the authority. A small lexical ranking over past conversations is added as supporting context only. Three retrieval modes (none, full history, lexical RAG) are compared in the research artifacts.
+- **Payslip and statement extraction with an evidence ledger.** PDFs are read from their text layer, images and scans go through a vision model with Tesseract as a fallback. Extracted values are stored with the filename, confidence and time, and nothing changes your profile until you confirm it.
+- **The rest of a small money app.** Portfolio tracker, a SIP goal planner, Tamil / Malayalam / Kannada / English chat with voice input, a feedback survey, and an admin-only evaluation view that exports tables for the paper.
 
-## Key ideas
+![Profile editor recalculating as the expenses figure changes](docs/screenshots/profile-live-preview.png)
 
-InvestRight keeps three concepts apart:
+<p>
+  <img src="docs/screenshots/evidence-ledger.png" alt="Evidence ledger with confirmed and pending values" width="62%">
+  <img src="docs/screenshots/mobile-overview.png" alt="Overview on a phone" width="26%">
+</p>
 
-| Concept | Question it answers |
-| --- | --- |
-| **Risk willingness** | How comfortable is the user with volatility? |
-| **Financial capacity** | Do income, expenses, savings and planned contributions let them absorb it? |
-| **Evidence quality** | Where did each value come from, how confident was the extraction, and has the user confirmed it? |
+## Architecture
 
-When willingness exceeds capacity, a conservative guardrail applies and the dashboard explains why. OCR output from uploaded payslips or statements is stored as reviewable evidence, never silently trusted.
+![InvestRight architecture: React client, FastAPI service, calculation engine, AI advisor with retrieval, document pipeline with evidence ledger, SQL database and external services](docs/architecture.svg)
 
-## Features
+The one rule that shapes the design: the language model decides *which* deterministic tool to call and explains the result, and that is all. The calculation engine (`analytics.py`, `risk.py`, `capacity.py`, `recommendation.py`, combined in `snapshot.py`) is plain Python with unit tests. The dashboard, the what-if preview and the advisor's tools all use it, so they cannot disagree.
 
-- Responsive web workspace (desktop sidebar, mobile fallback)
-- Email/password and optional Google sign-in
-- Conversational profile onboarding and risk-willingness assessment
-- Deterministic savings, expense, contribution and capacity calculations
-- PDF / JPG / PNG / WEBP document extraction with payslip-aware parsing
-- Evidence ledger with confidence scores and user confirmation
-- Capacity score, emergency-fund coverage and recommendation guardrails
-- Portfolio holdings, return tracking and a goal planner with SIP illustrations
-- AI advisor ("Ask Fin") with tool calling, INR formatting and source metadata
-- Provenance-aware lexical RAG over current profile facts and past conversations
-- In-app feedback survey and an admin-only evaluation view (benchmarks, LaTeX/CSV exports)
-- Offline retrieval evaluation and calibrated risk-band experiments
+How one advisor question flows:
 
-The core features work **without** an LLM key. Only live advisor responses need `GROQ_API_KEY`.
+```mermaid
+sequenceDiagram
+    participant UI as React (Ask Fin)
+    participant API as FastAPI /api/agent/stream
+    participant R as retrieval.py
+    participant LLM as Groq model
+    participant E as Calculation engine
+    participant DB as Database
 
-## Tech stack
-
-| Layer | Technology |
-| --- | --- |
-| Backend | Python, FastAPI, SQLAlchemy 2, Pydantic 2 |
-| Auth | JWT (python-jose), bcrypt, Google ID tokens |
-| Database | SQLite by default, PostgreSQL supported |
-| Document extraction | pypdf, Pillow, Tesseract OCR |
-| AI advisor | Groq (tool-calling LLM), lexical retrieval |
-| Frontend | React 19, Vite, oxlint |
-| Tests | pytest, httpx |
-
-## Repository layout
-
-```text
-investright/
-├── investright_app/
-│   ├── backend/
-│   │   ├── app/                 FastAPI app: models, risk, capacity, retrieval, agent, routers/
-│   │   ├── scripts/             Calibration, retrieval and evaluation experiments
-│   │   ├── tests/               Backend regression tests
-│   │   ├── requirements.txt
-│   │   └── .env.example
-│   ├── frontend/
-│   │   ├── src/                 App shell, API client, screens/
-│   │   ├── package.json
-│   │   └── .env.example
-│   ├── documents/               Sample payslip/image and literature exports
-│   ├── README.md                Detailed application documentation
-│   └── RESULTS.md               Retrieval and risk-calibration results
-├── results_package/             Paper-ready figures, tables, raw data, scripts
-│   ├── RESEARCH_RESULTS.md      Start here for the research write-up
-│   └── figures/  tables/  raw_data/
-└── README.md
+    UI->>API: POST message + tone (bearer token)
+    API->>R: profile facts + top-4 past turns
+    R->>DB: read profile, risk, conversations
+    API-->>UI: event: sources
+    API->>LLM: context + question, stream=true
+    LLM-->>API: tool call (e.g. financial_analysis)
+    API-->>UI: event: tool_start
+    API->>E: run the real function
+    API-->>UI: event: tool_result
+    API->>LLM: tool result
+    LLM-->>API: answer tokens
+    API-->>UI: event: delta (repeated)
+    API->>DB: save the turn
+    API-->>UI: event: done (final text, latency, tokens)
 ```
 
-## Quick start
+## Running it locally
 
-**Prerequisites:** Python 3.10–3.13, Node.js 18+, and Tesseract OCR for image uploads (`brew install tesseract` on macOS). A Groq API key is optional.
+You need Python 3.10 or newer and Node 18 or newer. Tesseract is optional (`brew install tesseract`); it is only the fallback for scanned images. A Groq key is optional too: everything works without one except live advisor answers, image OCR and the benchmark.
 
-### 1. Backend
+**Backend**
 
 ```bash
 cd investright_app/backend
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # then set JWT_SECRET
+cp .env.example .env        # set JWT_SECRET, and GROQ_API_KEY if you have one
 uvicorn app.main:app --reload --port 8000
 ```
 
-API: <http://localhost:8000> · Swagger docs: <http://localhost:8000/docs>
+The API is at <http://localhost:8000> and the interactive docs at <http://localhost:8000/docs>.
 
-### 2. Frontend
-
-In a second terminal:
+**Frontend**, in a second terminal:
 
 ```bash
 cd investright_app/frontend
@@ -121,72 +89,75 @@ npm run dev
 
 Open <http://localhost:5173>.
 
-## Configuration
+### Configuration
 
-**Backend** (`investright_app/backend/.env`)
-
-| Variable | Purpose | Default |
+| Variable | What it does | Default |
 | --- | --- | --- |
-| `DATABASE_URL` | SQLAlchemy URL | `sqlite:///./investright.db` |
-| `JWT_SECRET` | Token signing secret. **Change it.** | placeholder |
-| `JWT_ALGORITHM` / `JWT_EXPIRE_MINUTES` | Token settings | `HS256` / `10080` |
-| `GOOGLE_CLIENT_ID` | Enables Google sign-in | empty |
-| `GROQ_API_KEY` | Enables live AI advisor | empty |
-| `GROQ_MODEL` | Groq tool-calling model | `llama-3.3-70b-versatile` |
+| `DATABASE_URL` | SQLAlchemy URL (SQLite or PostgreSQL) | `sqlite:///./investright.db` |
+| `JWT_SECRET` | Signs login tokens. Change it. | placeholder |
+| `JWT_ALGORITHM`, `JWT_EXPIRE_MINUTES` | Token settings | `HS256`, `10080` |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Enables the live advisor and image OCR | empty, `openai/gpt-oss-120b` |
+| `GOOGLE_CLIENT_ID` | Enables Google sign-in (set `VITE_GOOGLE_CLIENT_ID` on the frontend too) | empty |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates the admin account that can open Evaluation and read feedback. Nothing is created if either is empty. | empty |
 | `CORS_ORIGINS` | Comma-separated allowed origins | `http://localhost:5173` |
+| `VITE_API_URL` (frontend) | Where the API lives | `http://localhost:8000` |
 
-**Frontend** (`investright_app/frontend/.env`)
+`.env` files are git-ignored.
 
-| Variable | Purpose |
-| --- | --- |
-| `VITE_API_URL` | Backend origin (use HTTPS in production) |
-| `VITE_GOOGLE_CLIENT_ID` | Google OAuth web client ID |
+## Tests
 
-Never commit `.env` files; they are git-ignored.
+```bash
+# backend: calculation engine, guardrails, retrieval, streaming, auth and admin rules
+cd investright_app/backend && python -m pytest tests -q
 
-## API overview
+# frontend: SSE reader, advisor message reducer, goal maths, lint and a production build
+cd investright_app/frontend && npm test && npm run lint && npm run build
+```
 
-All routes except `/api/auth/*` and `/api/health` require a bearer token.
+The backend suite runs against a throwaway SQLite file. The streaming tests replay scripted model output, so they need no network or API key; the handful of live-model tests skip themselves when `GROQ_API_KEY` is not set. GitHub Actions runs all of this on every push.
+
+## Deploying
+
+The frontend is a static Vite build (`npm run build`, output in `dist/`) and is deployed on Vercel. The backend is an ordinary ASGI app, so any host that can run `uvicorn app.main:app` works. Set the environment variables above, use PostgreSQL via `DATABASE_URL` for anything beyond a demo, and add the frontend's origin to `CORS_ORIGINS`. If a proxy sits in front of the API, make sure it does not buffer `text/event-stream`; the stream endpoint already sends `X-Accel-Buffering: no`.
+
+## API
+
+All routes except `/api/auth/signup`, `/login`, `/google` and `/api/health` need a bearer token. Evaluation and the feedback list also need the admin account.
 
 | Area | Routes |
 | --- | --- |
-| Auth | `POST /api/auth/signup`, `/login`, `/google` · `GET /api/auth/me` |
-| Profile | `GET/POST /api/profile` · `POST /api/profile/extract-media` |
+| Auth | `POST /api/auth/signup`, `/login`, `/google` · `GET/PATCH/DELETE /api/auth/me` |
+| Profile | `GET/POST/PATCH /api/profile` · `POST /api/profile/extract-media` |
 | Evidence | `GET /api/profile/evidence` · `POST /api/profile/evidence/{id}/confirm` |
 | Risk | `POST /api/risk-assessment` · `GET /api/risk-assessment/latest` |
-| Dashboard | `GET /api/dashboard` |
+| Dashboard | `GET /api/dashboard` · `POST /api/dashboard/preview` |
 | Portfolio | `GET/POST /api/portfolio` · `DELETE /api/portfolio/{id}` |
-| Advisor | `GET /api/agent/conversations` · `POST /api/agent/query` |
-| Feedback | `POST/GET /api/feedback` · `GET /api/feedback/summary` |
+| Advisor | `GET /api/agent/conversations` · `POST /api/agent/query` · `POST /api/agent/stream` |
+| Feedback | `POST /api/feedback` · `GET /api/feedback`, `/summary` (admin) |
 | Evaluation (admin) | `GET /api/evaluation/benchmark-5-users`, `/paper-latex`, `/export-zip` · `POST /api/evaluation/re-evaluate` |
-| Health | `GET /api/health` |
 
-## How the recommendation works
+## How the recommendation is computed
 
-1. **Willingness** is scored from the risk questionnaire.
-2. **Capacity** is a 0–100 score from emergency-fund months, monthly surplus, expense ratio and planned-contribution ratio, labelled `Limited`, `Resilient` or `Strong`.
-3. **Guardrail** combines them:
-   - `Limited` caps any non-conservative willingness at *Conservative*.
-   - `Resilient` caps *Aggressive* at *Moderate*.
-   - `Strong` keeps the stated willingness.
-4. The dashboard shows both the original and the guarded result, so the adjustment is visible.
+1. **Willingness** is the questionnaire score, banded Conservative, Moderate or Aggressive with cut points calibrated on a reference population (`risk_bands.json`).
+2. **Capacity** is 0 to 100: up to 45 points for emergency-fund months (six counts as full), 35 for the share of income left after expenses (half of income counts as full) and 20 for planned contributions (a quarter of income counts as full). Under 40 is Limited, under 70 is Resilient, otherwise Strong.
+3. **Guardrail:** Limited caps anything above Conservative at Conservative, and Resilient caps Aggressive at Moderate.
+4. **Category** comes from a fixed table of guarded risk level and horizon (under five years is short).
 
-**Evidence workflow:** upload a document in Ask Fin → candidate values are extracted and saved with filename, confidence and timestamp → the user reviews and confirms → confirmed values appear in *Profile → Evidence ledger*.
+## Repository layout
 
-## Testing
-
-```bash
-# Backend
-cd investright_app/backend
-python -m pytest tests/ -q
-
-# Frontend
-cd investright_app/frontend
-npm run lint
-npm run build
+```text
+investright/
+├── docs/                      architecture diagram and screenshots
+├── investright_app/
+│   ├── backend/
+│   │   ├── app/               FastAPI app: routers/, engine, advisor, retrieval, extraction
+│   │   ├── scripts/           calibration, retrieval and benchmark experiments
+│   │   └── tests/
+│   └── frontend/
+│       └── src/               screens/, components/, lib/ (SSE, formatting, maths), api/
+├── results_package/           figures, tables and raw data for the paper
+└── .github/workflows/ci.yml
 ```
-
-Tests cover risk calibration, retrieval ranking, capacity scoring and guardrails, profile sync, feedback and evaluation endpoints, and payslip field extraction.
 
 ## Research artifacts
 
@@ -199,13 +170,9 @@ cd investright_app/backend
 python -m scripts.calibrate_risk_thresholds
 ```
 
-## Production checklist
+## Known limits
 
-- Replace `Base.metadata.create_all` with Alembic migrations.
-- Use PostgreSQL (or another managed database) instead of local SQLite.
-- Set a strong `JWT_SECRET` and HTTPS-only CORS origins.
-- Rate-limit and monitor cost on `/api/agent/query`.
-- Add malware scanning and encrypted storage if original documents are kept.
-- Replace the illustrative platform catalog with verified, maintained data.
-- Obtain consent and human review before collecting real financial documents.
-- Validate risk-band thresholds with real, anonymized responses and advisory expertise before any regulated use.
+- The risk-band cut points are calibrated on a synthetic reference population, and the capacity weights are a reasoned heuristic, not fitted to real users. Do not treat either as validated for regulated use.
+- The platform list is a small curated placeholder, not live data. Fund names come from a live search of listed schemes.
+- Uploaded documents are not retained, but the extracted text is. Add malware scanning, encryption and consent flows before collecting real financial documents.
+- Replace `create_all` with migrations (Alembic) before changing the schema in production.
