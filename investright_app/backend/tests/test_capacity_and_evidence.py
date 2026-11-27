@@ -31,3 +31,13 @@ def test_payslip_candidates_distinguish_net_pay_and_deductions():
     assert candidates["gross_earnings"] == 11600
     assert candidates["net_pay"] == 9500
     assert candidates["deductions"] == 2100
+
+
+def test_zero_amounts_on_a_blank_template_are_not_candidates():
+    candidates = extract_candidates("Total Earnings 0 Total Deductions 0 Net Pay 0")
+    assert all(value is None for value in candidates.values())
+
+
+def test_a_zero_label_does_not_hide_a_later_real_value():
+    candidates = extract_candidates("Earnings 0\nTotal Earnings 42000")
+    assert candidates["income"] == 42000

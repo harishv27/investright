@@ -94,10 +94,12 @@ def confirm_evidence(
     ).first()
     if profile:
         value = float(payload.value)
-        if evidence.field_name in ("income", "net_pay", "gross_earnings"):
+        # Take-home pay is what the user can actually spend. Gross earnings and
+        # deductions (tax, PF) are kept as evidence but do not change the profile.
+        if evidence.field_name in ("income", "net_pay"):
             if value > 0:
                 profile.income = value
-        elif evidence.field_name in ("expenses", "deductions"):
+        elif evidence.field_name == "expenses":
             profile.expenses = value
         elif evidence.field_name == "savings":
             profile.savings = value

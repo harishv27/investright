@@ -40,7 +40,8 @@ def extract_candidates(text: str) -> dict[str, float | None]:
     for key, patterns in labels.items():
         for label in patterns:
             match = re.search(rf"{label}\D{{0,35}}(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?)", text, re.I)
-            if match:
+            # A blank template prints "Net Pay 0"; that is "not found", not a value.
+            if match and _amount(match.group(1)) > 0:
                 candidates[key] = _amount(match.group(1))
                 break
     return candidates

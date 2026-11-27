@@ -52,3 +52,17 @@ def test_confirming_evidence_before_onboarding_creates_no_profile(client, user_h
     evidence_id = upload["evidence_ids"]["net_pay"]
     assert client.post(f"/api/profile/evidence/{evidence_id}/confirm", json={"value": 9500}, headers=user_headers).status_code == 200
     assert client.get("/api/profile", headers=user_headers).status_code == 404
+
+
+def test_gross_pay_and_deductions_are_evidence_only(client, onboarded_headers, monkeypatch):
+    _extract_stub(monkeypatch, "Total Earnings 98000 Total Deductions 13000 Net Pay 85000")
+    upload = client.post(
+        "/api/profile/extract-media",
+        files={"file": ("payslip.pdf", b"%PDF-1.4", "application/pdf")},
+        headers=onboarded_headers,
+    ).json()
+    for field, value in (("gross_earnings", 98000), ("deductions", 13000)):
+        res = client.post(f"/api/profile/evidence/{upload['evidence_ids'][field]}/confirm", json={"value": value}, headers=onboarded_headers)
+        assert res.status_code == 200
+    profile = client.get("/api/profile", headers=onboarded_headers).json()
+    assert (profile["income"], profile["expenses"]) == (100000, 50000)
