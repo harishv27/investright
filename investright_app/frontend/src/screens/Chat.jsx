@@ -718,7 +718,7 @@ export default function Chat({ mood, restartSignal, onProfileComplete, onViewDas
 
       let botMsg = `📄 I've analyzed your document (**${file.name}**)!`;
       if (foundItems.length > 0) {
-        botMsg += `\n\nI detected these figures:\n${foundItems.join("\n")}\n\nYou can click **Confirm** on any value to apply it to your profile, or modify the numbers directly in the card below.`;
+        botMsg += `\n\nI detected these figures:\n${foundItems.join("\n")}\n\nCheck each value, edit it if the scan got it wrong, then press **Confirm**. Take-home pay, expenses and savings update your profile; other values are kept as evidence only.`;
       } else {
         botMsg += `\n\nI couldn't identify specific income or expense values automatically. You can enter or modify your details in the form below.`;
       }
@@ -731,38 +731,42 @@ export default function Chat({ mood, restartSignal, onProfileComplete, onViewDas
     }
   };
 
+  // Only take-home pay, expenses and savings feed the profile. Gross pay and
+  // deductions are recorded as evidence without changing it.
+  const PROFILE_FIELD = { income: "income", net_pay: "income", expenses: "expenses", savings: "savings" };
+
   const applyExtractedValue = async (field, value) => {
     const finalVal = extractedEdits[field] !== undefined && extractedEdits[field] !== "" ? extractedEdits[field] : value;
-    if (finalVal === null || finalVal === undefined || isNaN(Number(finalVal))) return;
+    if (finalVal === null || finalVal === undefined || Number.isNaN(Number(finalVal))) return;
 
     const numVal = Number(finalVal);
-    const fieldMap = {
-      net_pay: "income",
-      gross_earnings: "income",
-      income: "income",
-      deductions: "expenses",
-      expenses: "expenses",
-      savings: "savings",
-    };
-    const targetField = fieldMap[field] || field;
     const evidenceId = extraction?.evidence_ids?.[field];
-
     if (evidenceId) {
-      await api.confirmEvidence(evidenceId, numVal).catch(() => {});
+      try {
+        await api.confirmEvidence(evidenceId, numVal);
+      } catch (err) {
+        appendBot(`I couldn't record that confirmation: ${err.message}`);
+        return;
+      }
     }
 
-    if (["income", "expenses", "savings"].includes(targetField)) {
-      setProfile((p) => ({ ...p, [targetField]: numVal }));
-      if (current?.field === targetField) setTextValue(String(numVal));
+    const targetField = PROFILE_FIELD[field];
+    if (!targetField) {
+      appendBot(`Recorded **${fieldLabel(field)}** (₹${numVal.toLocaleString("en-IN")}) in your evidence ledger. It doesn't change your profile.`);
+      return;
+    }
 
-      try {
-        await api.updateProfile({ [targetField]: numVal });
-        if (onProfileComplete) onProfileComplete();
-      } catch (err) {
-        console.warn("Could not patch profile immediately:", err);
-      }
-
-      appendBot(`✅ Confirmed & updated **${targetField}** to **₹${numVal.toLocaleString("en-IN")}** into your profile.`);
+    setProfile((p) => ({ ...p, [targetField]: numVal }));
+    if (current?.field === targetField) setTextValue(String(numVal));
+    try {
+      await api.updateProfile({ [targetField]: numVal });
+      if (onProfileComplete) onProfileComplete();
+      appendBot(`Confirmed. Your **${targetField}** is now **₹${numVal.toLocaleString("en-IN")}**.`);
+    } catch (err) {
+      // 404 means onboarding isn't finished: the value is used when it is.
+      appendBot(err.status === 404
+        ? `Confirmed. I'll use **₹${numVal.toLocaleString("en-IN")}** as your ${targetField} when we finish your profile.`
+        : `I saved the confirmation but couldn't update your profile: ${err.message}`);
     }
   };
 
@@ -882,7 +886,7 @@ export default function Chat({ mood, restartSignal, onProfileComplete, onViewDas
             <div className="extraction-file">{extraction.filename}</div>
             {Object.entries(extraction.candidates).map(([field, value]) => {
               const currentVal = extractedEdits[field] !== undefined ? extractedEdits[field] : value;
-              const isSupported = ["income", "expenses", "savings", "net_pay", "gross_earnings", "deductions"].includes(field);
+              const isSupported = true;
               return (
                 <div className="extraction-row" key={field} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "8px 0" }}>
                   <span style={{ textTransform: "capitalize", minWidth: 100, fontSize: "12.5px" }}>{fieldLabel(field)}</span>
@@ -921,7 +925,7 @@ export default function Chat({ mood, restartSignal, onProfileComplete, onViewDas
               );
             })}
             <div className="upload-hint" style={{ marginBottom: "8px" }}>
-              Modify numbers above if needed. Confirmed values automatically update your profile.
+              Edit a number if the scan got it wrong. Confirming take-home pay, expenses or savings updates your profile.
             </div>
             <button className="mini-btn ghost" style={{ width: "100%", padding: "8px" }} onClick={() => setExtraction(null)}>
               Done reviewing document ✓
