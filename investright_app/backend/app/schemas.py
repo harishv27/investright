@@ -148,6 +148,7 @@ class DashboardResponse(BaseModel):
     expense_ratio_pct: float
     investment_capacity: float
     risk_score: Optional[int] = None
+    risk_max_score: Optional[int] = None
     risk_category: Optional[str] = None
     recommended_category: Optional[str] = None
     recommendation_rationale: Optional[str] = None

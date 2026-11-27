@@ -86,32 +86,21 @@ def confirm_evidence(
     evidence.confirmed = 1
     evidence.confirmed_at = datetime.utcnow()
     
-    # Automatically synchronize confirmed figures into user's Financial Profile
+    # A confirmed figure flows into the saved profile, but only if one exists.
+    # Before onboarding is finished there is nothing to update, and we never
+    # fill the other fields with made-up defaults.
     profile = db.query(models.FinancialProfile).filter(
         models.FinancialProfile.user_id == current_user.id
     ).first()
-    
-    val = float(payload.value)
-    field = evidence.field_name
-    
-    if not profile:
-        profile = models.FinancialProfile(
-            user_id=current_user.id,
-            income=val if field in ("income", "net_pay", "gross_earnings") else 50000.0,
-            expenses=val if field in ("expenses", "deductions") else 25000.0,
-            savings=val if field == "savings" else 50000.0,
-            planned_investment=10000.0,
-            goal="Long-term wealth creation",
-            horizon_years=10,
-        )
-        db.add(profile)
-    else:
-        if field in ("income", "net_pay", "gross_earnings"):
-            profile.income = val
-        elif field in ("expenses", "deductions"):
-            profile.expenses = val
-        elif field == "savings":
-            profile.savings = val
+    if profile:
+        value = float(payload.value)
+        if evidence.field_name in ("income", "net_pay", "gross_earnings"):
+            if value > 0:
+                profile.income = value
+        elif evidence.field_name in ("expenses", "deductions"):
+            profile.expenses = value
+        elif evidence.field_name == "savings":
+            profile.savings = value
 
     db.commit()
     db.refresh(evidence)
@@ -128,22 +117,12 @@ def patch_profile(
         models.FinancialProfile.user_id == current_user.id
     ).first()
     
-    data = payload.model_dump(exclude_unset=True, exclude_none=True)
     if not profile:
-        profile = models.FinancialProfile(
-            user_id=current_user.id,
-            income=float(data.get("income", 50000.0)),
-            expenses=float(data.get("expenses", 25000.0)),
-            savings=float(data.get("savings", 50000.0)),
-            planned_investment=float(data.get("planned_investment", 10000.0)),
-            goal=str(data.get("goal", "Long-term wealth creation")),
-            horizon_years=int(data.get("horizon_years", 10)),
-        )
-        db.add(profile)
-    else:
-        for k, v in data.items():
-            setattr(profile, k, v)
-    
+        raise HTTPException(status_code=404, detail="Finish setting up your profile before editing it")
+
+    for key, value in payload.model_dump(exclude_unset=True, exclude_none=True).items():
+        setattr(profile, key, value)
+
     db.commit()
     db.refresh(profile)
     return profile

@@ -48,6 +48,7 @@ def test_dashboard_reports_the_numbers_it_was_built_from(client, onboarded_heade
     saved = client.get("/api/dashboard", headers=onboarded_headers).json()
     assert (saved["income"], saved["expenses"], saved["savings"]) == (100000, 50000, 300000)
     assert saved["horizon_years"] == 10
+    assert (saved["risk_score"], saved["risk_max_score"]) == (40, 40)
 
 
 def test_signing_up_as_admin_does_not_grant_admin(client):

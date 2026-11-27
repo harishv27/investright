@@ -40,6 +40,7 @@ def get_dashboard(
 
     if latest_risk:
         response.risk_score = latest_risk.score
+        response.risk_max_score = len(latest_risk.responses) * 5
 
         latest_recommendation = (
             db.query(models.Recommendation)
@@ -93,4 +94,5 @@ def preview_dashboard(
     response = schemas.DashboardResponse(**snapshot)
     if latest_risk:
         response.risk_score = latest_risk.score
+        response.risk_max_score = len(latest_risk.responses) * 5
     return response
