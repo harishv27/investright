@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api/client";
 
 export default function Auth({ onAuthenticated }) {
   const googleButtonRef = useRef(null);
+  const ids = { name: useId(), email: useId(), age: useId(), password: useId() };
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
   const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
@@ -50,7 +51,8 @@ export default function Auth({ onAuthenticated }) {
   const submit = async () => {
     setError("");
     if (!email.trim() || !password) { setError("Please enter your email and password."); return; }
-    if (mode === "signup" && !fullName.trim()) { setError("What's your name? We'd love to know 😊"); return; }
+    if (mode === "signup" && !fullName.trim()) { setError("Please enter your name."); return; }
+    if (mode === "signup" && password.length < 6) { setError("Choose a password with at least 6 characters."); return; }
     setLoading(true);
     try {
       const result =
@@ -67,48 +69,46 @@ export default function Auth({ onAuthenticated }) {
   };
 
   return (
-    <div className="auth">
+    <form className="auth" onSubmit={(e) => { e.preventDefault(); submit(); }} noValidate>
       {/* Hero */}
       <div className="auth-hero">
-        <div className="auth-hero-icon">F</div>
-        <div className="auth-hero-title">
-          {mode === "login" ? "Welcome back! 👋" : "Start your journey 🚀"}
-        </div>
+        <div className="auth-hero-icon" aria-hidden="true">F</div>
+        <h1 className="auth-hero-title">
+          {mode === "login" ? "Welcome back" : "Create your account"}
+        </h1>
         <div className="auth-hero-sub">
           {mode === "login"
-            ? "Log in to continue with your AI financial advisor"
-            : "Create a free account to get your personalised investment plan"}
+            ? "Log in to pick up where you left off."
+            : "Answer a few questions and get an evidence-backed investment match."}
         </div>
       </div>
 
       {/* Mode switcher */}
-      <div className="auth-tabs">
-        <button className={`auth-tab${mode === "login" ? " active" : ""}`} onClick={() => { setMode("login"); setError(""); }}>
+      <div className="auth-tabs" role="tablist" aria-label="Log in or sign up">
+        <button type="button" role="tab" aria-selected={mode === "login"} className={`auth-tab${mode === "login" ? " active" : ""}`} onClick={() => { setMode("login"); setError(""); }}>
           Log in
         </button>
-        <button className={`auth-tab${mode === "signup" ? " active" : ""}`} onClick={() => { setMode("signup"); setError(""); }}>
+        <button type="button" role="tab" aria-selected={mode === "signup"} className={`auth-tab${mode === "signup" ? " active" : ""}`} onClick={() => { setMode("signup"); setError(""); }}>
           Sign up
         </button>
       </div>
 
-      {error && <div className="auth-error">⚠️ {error}</div>}
+      {error && <div className="auth-error" role="alert">{error}</div>}
 
       {/* Google */}
-      {googleClientId ? (
-        <div className="google-button" ref={googleButtonRef} />
-      ) : (
-        <button className="google-fallback" onClick={() => setError("Google login is not configured. Add VITE_GOOGLE_CLIENT_ID to frontend/.env.")} disabled={loading}>
-          <strong>G</strong> Continue with Google
-        </button>
+      {googleClientId && (
+        <>
+          <div className="google-button" ref={googleButtonRef} />
+          <div className="auth-divider"><span>or continue with email</span></div>
+        </>
       )}
-
-      <div className="auth-divider"><span>or continue with email</span></div>
 
       {/* Fields */}
       {mode === "signup" && (
         <div className="auth-field">
-          <label>Your name</label>
+          <label htmlFor={ids.name}>Your name</label>
           <input
+            id={ids.name}
             type="text"
             placeholder="Priya Sharma"
             value={fullName}
@@ -119,10 +119,11 @@ export default function Auth({ onAuthenticated }) {
       )}
 
       <div className="auth-field">
-        <label>{mode === "login" ? "Email or Username" : "Email"}</label>
+        <label htmlFor={ids.email}>Email</label>
         <input
+          id={ids.email}
           type={mode === "login" ? "text" : "email"}
-          placeholder={mode === "login" ? "you@example.com or admin" : "you@example.com"}
+          placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           autoComplete={mode === "login" ? "username" : "email"}
@@ -131,8 +132,9 @@ export default function Auth({ onAuthenticated }) {
 
       {mode === "signup" && (
         <div className="auth-field">
-          <label>Age <span className="auth-optional">(optional — helps with personalisation)</span></label>
+          <label htmlFor={ids.age}>Age <span className="auth-optional">(optional)</span></label>
           <input
+            id={ids.age}
             type="number"
             inputMode="numeric"
             placeholder="e.g. 28"
@@ -143,32 +145,30 @@ export default function Auth({ onAuthenticated }) {
       )}
 
       <div className="auth-field">
-        <label>Password</label>
+        <label htmlFor={ids.password}>Password</label>
         <div className="pass-wrap">
           <input
+            id={ids.password}
             type={showPass ? "text" : "password"}
-            placeholder={mode === "signup" ? "At least 6 characters" : "••••••••"}
+            placeholder={mode === "signup" ? "At least 6 characters" : ""}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && submit()}
             autoComplete={mode === "login" ? "current-password" : "new-password"}
           />
-          <button className="pass-toggle" type="button" onClick={() => setShowPass((s) => !s)}>
+          <button className="pass-toggle" type="button" aria-pressed={showPass} onClick={() => setShowPass((s) => !s)}>
             {showPass ? "Hide" : "Show"}
           </button>
         </div>
       </div>
 
-      <button className="btn btn-block auth-submit" onClick={submit} disabled={loading}>
+      <button className="btn btn-block auth-submit" type="submit" disabled={loading}>
         {loading ? "Please wait…" : mode === "login" ? "Log in →" : "Create my account →"}
       </button>
 
-      <div className="auth-fine">
-        By continuing you agree to our{" "}
-        <span className="auth-link">Terms of Service</span> and{" "}
-        <span className="auth-link">Privacy Policy</span>.
-        <br />Your financial data is encrypted and never sold.
-      </div>
-    </div>
+      <p className="auth-fine">
+        InvestRight is decision support, not licensed financial advice. You can read how your data is
+        handled under Profile &amp; settings once you're signed in.
+      </p>
+    </form>
   );
 }

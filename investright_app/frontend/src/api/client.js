@@ -1,8 +1,28 @@
+import { readSse } from "../lib/sse";
+
 const rawBase = import.meta.env.VITE_API_URL || "http://localhost:8000";
 const BASE_URL = rawBase.replace(/\/+$/, "");
 
 function getToken() {
   return localStorage.getItem("token");
+}
+
+function authHeaders(base = {}) {
+  const token = getToken();
+  return token ? { ...base, Authorization: `Bearer ${token}` } : base;
+}
+
+async function errorFrom(res) {
+  let detail = res.statusText;
+  try {
+    const data = await res.json();
+    detail = typeof data.detail === "string" ? data.detail : detail;
+  } catch {
+    // Body was not JSON; keep the status text.
+  }
+  const error = new Error(detail || `Request failed (${res.status})`);
+  error.status = res.status;
+  return error;
 }
 
 async function request(path, { method = "GET", body, auth = true } = {}) {
@@ -19,16 +39,8 @@ async function request(path, { method = "GET", body, auth = true } = {}) {
   });
 
   if (!res.ok) {
-    let detail = res.statusText;
-    try {
-      const data = await res.json();
-      detail = data.detail || detail;
-    } catch {
-      // Response body was not valid JSON; fall back to statusText.
-    }
-    const error = new Error(detail);
-    error.status = res.status;
-    throw error;
+    if (res.status === 401 && auth) window.dispatchEvent(new Event("fin:auth-expired"));
+    throw await errorFrom(res);
   }
 
   return res.status === 204 ? null : res.json();
@@ -61,11 +73,27 @@ export const api = {
     request("/api/risk-assessment", { method: "POST", body: { responses } }),
 
   getDashboard: () => request("/api/dashboard"),
+  previewDashboard: (numbers) => request("/api/dashboard/preview", { method: "POST", body: numbers }),
+  deleteAccount: () => request("/api/auth/me", { method: "DELETE" }),
+  health: () => request("/api/health", { auth: false }),
   getPortfolio: () => request("/api/portfolio"),
   addHolding: (holding) => request("/api/portfolio", { method: "POST", body: holding }),
   deleteHolding: (id) => request(`/api/portfolio/${id}`, { method: "DELETE" }),
 
-  askAgent: (message) => request("/api/agent/query", { method: "POST", body: { message } }),
+  askAgent: (message, tone = "straight") =>
+    request("/api/agent/query", { method: "POST", body: { message, tone } }),
+
+  // Streams the advisor's answer. Yields { event, data } as the server sends them.
+  async *streamAgent(message, tone = "straight", signal) {
+    const res = await fetch(`${BASE_URL}/api/agent/stream`, {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
+      body: JSON.stringify({ message, tone }),
+      signal,
+    });
+    if (!res.ok) throw await errorFrom(res);
+    yield* readSse(res);
+  },
   getConversations: () => request("/api/agent/conversations"),
 
   submitFeedback: (payload) => request("/api/feedback", { method: "POST", body: payload }),
@@ -75,11 +103,8 @@ export const api = {
   reEvaluateBenchmark: () => request("/api/evaluation/re-evaluate", { method: "POST" }),
   getPaperLatex: () => request("/api/evaluation/paper-latex"),
   downloadEvaluationZip: async () => {
-    const token = getToken();
-    const headers = {};
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const res = await fetch(`${BASE_URL}/api/evaluation/export-zip`, { headers });
-    if (!res.ok) throw new Error("Failed to download research zip");
+    const res = await fetch(`${BASE_URL}/api/evaluation/export-zip`, { headers: authHeaders() });
+    if (!res.ok) throw await errorFrom(res);
     return res.blob();
   },
 

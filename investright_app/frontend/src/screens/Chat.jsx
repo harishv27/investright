@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect, useMemo } from "react";
 import { api } from "../api/client";
 import { t } from "./translations";
+import { TOOL_LABELS, applyAdvisorEvent, endAdvisorMessage, startAdvisorMessage } from "../lib/advisorStream";
+import { fieldLabel } from "../lib/format";
 
 // ─── Quiz questions ────────────────────────────────────────────────────────────
 const QUIZ_QUESTIONS = [
@@ -413,13 +415,20 @@ function HorizonPicker({ onDone, language }) {
 }
 
 // ─── Main Chat component ───────────────────────────────────────────────────────
-export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthExpired }) {
+export default function Chat({ mood, restartSignal, onProfileComplete, onViewDashboard, onAuthExpired }) {
   const [language, setLanguage] = useState("en-IN");
   const script = useMemo(() => buildScript(language), [language]);
   
   const [messages, setMessages] = useState(() => {
-    const saved = localStorage.getItem("fin_chat_msgs");
-    return saved ? JSON.parse(saved) : [{ role: "bot", text: buildScript("en-IN")[0].bot }];
+    const fresh = [{ role: "bot", text: buildScript("en-IN")[0].bot }];
+    try {
+      const saved = JSON.parse(localStorage.getItem("fin_chat_msgs") || "null");
+      if (!Array.isArray(saved) || !saved.length) return fresh;
+      // A reload mid-answer leaves a half-written reply; show it as stopped.
+      return saved.map((m) => (m.streaming ? { ...m, streaming: false, stopped: true } : m));
+    } catch {
+      return fresh;
+    }
   });
   const [step, setStep] = useState(() => Number(localStorage.getItem("fin_chat_step")) || 0);
   const [phase, setPhase] = useState(() => localStorage.getItem("fin_chat_phase") || "onboarding");
@@ -428,8 +437,9 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
   
   const [textValue, setTextValue] = useState("");
   const [freeText, setFreeText] = useState("");
+  const [lastQuestion, setLastQuestion] = useState("");
   const [asking, setAsking] = useState(false);
-  const [lastSources, setLastSources] = useState([]);
+  const abortRef = useRef(null);
   const [extracting, setExtracting] = useState(false);
   const [extraction, setExtraction] = useState(null);
   const [extractedEdits, setExtractedEdits] = useState({});
@@ -445,7 +455,8 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
 
   // Persist state
   useEffect(() => {
-    localStorage.setItem("fin_chat_msgs", JSON.stringify(messages));
+    // Blob preview URLs die with the page, so they are not worth keeping.
+    localStorage.setItem("fin_chat_msgs", JSON.stringify(messages.map(({ previewUrl, ...rest }) => rest)));
     localStorage.setItem("fin_chat_step", step.toString());
     localStorage.setItem("fin_chat_phase", phase);
     localStorage.setItem("fin_chat_profile", JSON.stringify(profile));
@@ -482,8 +493,8 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
     return () => { mounted = false; };
   }, []); // run once on mount
 
-  const handleClearChat = () => {
-    if (!window.confirm("Are you sure you want to clear the chat history?")) return;
+  const resetConversation = () => {
+    abortRef.current?.abort();
     const initial = [{ role: "bot", text: script[0].bot }];
     setMessages(initial);
     setStep(0);
@@ -491,8 +502,17 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
     setProfile({});
     setRiskResponses([]);
     setResult(null);
-    setLastSources([]);
   };
+
+  const handleClearChat = () => {
+    if (window.confirm("Clear this conversation and start over?")) resetConversation();
+  };
+
+  // The Profile screen's "Restart conversation" bumps this counter.
+  useEffect(() => {
+    if (restartSignal) resetConversation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restartSignal]);
 
   useEffect(() => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -618,24 +638,44 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
     );
   };
 
+  // Update the reply that is currently being written (always the last message).
+  const patchLastBot = (update) =>
+    setMessages((all) => {
+      const next = all.slice();
+      next[next.length - 1] = update(next[next.length - 1]);
+      return next;
+    });
+
   const askAgent = async (message) => {
+    if (asking) return;
     appendUser(message);
     setFreeText("");
+    setLastQuestion(message);
     setAsking(true);
+    setMessages((m) => [...m, startAdvisorMessage()]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const toneDirective = mood === "encourage"
-        ? `${message} (Note: Please provide an encouraging, friendly, and motivational financial coaching response with positive milestone reinforcement.)`
-        : message;
-      const res = await api.askAgent(toneDirective);
-      appendBot(indianizeCurrency(res.answer));
-      setLastSources(res.retrieval_sources || []);
+      for await (const item of api.streamAgent(message, mood, controller.signal)) {
+        patchLastBot((bot) => applyAdvisorEvent(bot, item));
+      }
+      // If the stream closed without a final event, keep what arrived.
+      patchLastBot((bot) => (bot.streaming ? endAdvisorMessage(bot, { error: "The connection closed before the answer finished." }) : bot));
     } catch (e) {
       if (e.status === 401) { onAuthExpired(); return; }
-      appendBot(`Sorry, I couldn't reach the advisor: ${e.message}`);
+      if (e.name === "AbortError") patchLastBot((bot) => endAdvisorMessage(bot));
+      else patchLastBot((bot) => endAdvisorMessage(bot, { error: e.message || "Could not reach the advisor." }));
     } finally {
+      abortRef.current = null;
       setAsking(false);
     }
   };
+
+  const stopAnswer = () => abortRef.current?.abort();
+
+  // Abort an in-flight answer if the screen is torn down.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   const toggleVoice = () => {
     if (!recognitionRef.current) return;
@@ -674,7 +714,7 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
       setExtractedEdits(data.candidates || {});
       const foundItems = Object.entries(data.candidates || {})
         .filter(([_, v]) => v !== null && v !== undefined && v > 0)
-        .map(([k, v]) => `• ${k.replace(/_/g, " ")}: ₹${Number(v).toLocaleString("en-IN")}`);
+        .map(([k, v]) => `• ${fieldLabel(k)}: ₹${Number(v).toLocaleString("en-IN")}`);
 
       let botMsg = `📄 I've analyzed your document (**${file.name}**)!`;
       if (foundItems.length > 0) {
@@ -685,6 +725,7 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
       appendBot(botMsg);
     } catch (error) {
       appendBot(`I couldn't read that file: ${error.message}`);
+      setExtraction(null);
     } finally {
       setExtracting(false);
     }
@@ -729,7 +770,7 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
 
   return (
     <div className="chat-screen">
-      <div className="chat-scroll" ref={scrollRef}>
+      <div className="chat-scroll" ref={scrollRef} role="log" aria-live="polite" aria-label="Conversation with Fin">
         {messages.map((m, i) =>
           m.kind === "attachment" ? (
             <div className="msg-row user" key={i}>
@@ -745,10 +786,51 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
             </div>
           ) : m.role === "bot" ? (
             <div className="msg-row bot" key={i}>
-              <div className="avatar-sm">F</div>
+              <div className="avatar-sm" aria-hidden="true">F</div>
               <div className="bubble-wrap">
-                <div className="bubble" style={{ whiteSpace: "pre-wrap" }}>{m.text}</div>
-                <button className="speak-btn" title="Read aloud" onClick={() => speak(m.text)}>🔊</button>
+                {m.steps?.length > 0 && (
+                  <ul className="tool-steps" aria-label="What Fin is doing">
+                    {m.steps.map((step, n) => (
+                      <li key={n} className={`tool-step ${step.status}`}>
+                        <span className="tool-step-mark" aria-hidden="true">{step.status === "done" ? "✓" : step.status === "failed" ? "!" : ""}</span>
+                        {TOOL_LABELS[step.tool] || step.tool}
+                        {step.status === "failed" && " (unavailable)"}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {m.streaming && !m.text ? (
+                  <div className="bubble"><span className="typing-dots" aria-hidden="true"><span /><span /><span /></span><span className="sr-only">Fin is thinking</span></div>
+                ) : (
+                  (m.text || m.error) && (
+                    <div className={`bubble${m.streaming ? " is-streaming" : ""}`} style={{ whiteSpace: "pre-wrap" }}>
+                      {m.text}
+                      {m.stopped && <span className="bubble-note"> (stopped)</span>}
+                    </div>
+                  )
+                )}
+                {m.error && (
+                  <div className="bubble-error" role="alert">
+                    {m.error}
+                    {i === messages.length - 1 && lastQuestion && !asking && (
+                      <button className="mini-btn" onClick={() => { setMessages((all) => all.slice(0, -2)); askAgent(lastQuestion); }}>
+                        Try again
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!m.streaming && m.text && (
+                  <div className="bubble-tools">
+                    <button className="speak-btn" aria-label="Read this message aloud" title="Read aloud" onClick={() => speak(m.text)}>🔊</button>
+                    {m.sources?.length > 0 && (
+                      <details className="source-list">
+                        <summary>Grounded in {m.sources.length} source{m.sources.length > 1 ? "s" : ""}</summary>
+                        <ul>{m.sources.map((src, n) => <li key={n}>{src.label}</li>)}</ul>
+                      </details>
+                    )}
+                    {m.meta && <span className="bubble-meta">{(m.meta.latencyMs / 1000).toFixed(1)}s</span>}
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -803,7 +885,7 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
               const isSupported = ["income", "expenses", "savings", "net_pay", "gross_earnings", "deductions"].includes(field);
               return (
                 <div className="extraction-row" key={field} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "8px 0" }}>
-                  <span style={{ textTransform: "capitalize", minWidth: 100, fontSize: "12.5px" }}>{field.replace("_", " ")}</span>
+                  <span style={{ textTransform: "capitalize", minWidth: 100, fontSize: "12.5px" }}>{fieldLabel(field)}</span>
                   {value === null ? (
                     <span style={{ color: "var(--muted)", fontSize: "12px" }}>Not found</span>
                   ) : (
@@ -919,7 +1001,7 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
                 onClick={openUpload}
                 disabled={extracting}
               >
-                📎
+                {extracting ? "…" : "📎"}
               </button>
               <input
                 type="number"
@@ -970,11 +1052,6 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
               </button>
             </div>
           )}
-          {lastSources.length > 0 && (
-            <div className="source-note">
-              Grounded in {lastSources.length} profile / conversation source{lastSources.length > 1 ? "s" : ""}
-            </div>
-          )}
           <div className="text-entry">
             <input
               ref={fileInputRef}
@@ -984,14 +1061,15 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
               disabled={extracting}
               hidden
             />
-            <button className="attach-btn" onClick={openUpload} disabled={extracting}>📎</button>
+            <button className="attach-btn" aria-label="Attach a payslip or statement" onClick={openUpload} disabled={extracting}>{extracting ? "…" : "📎"}</button>
             <input
               type="text"
               placeholder={t(language, "free_placeholder")}
+              aria-label="Ask Fin a question"
               value={freeText}
               onChange={(e) => setFreeText(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && freeText.trim() && askAgent(freeText.trim())}
-              disabled={asking}
+              readOnly={asking}
             />
             {voiceSupported && (
               <button
@@ -1001,13 +1079,18 @@ export default function Chat({ mood, onProfileComplete, onViewDashboard, onAuthE
                 🎙
               </button>
             )}
-            <button
-              className="send-btn"
-              disabled={asking || !freeText.trim()}
-              onClick={() => askAgent(freeText.trim())}
-            >
-              {asking ? "…" : "→"}
-            </button>
+            {asking ? (
+              <button className="send-btn stop-btn" onClick={stopAnswer} aria-label="Stop the answer">■</button>
+            ) : (
+              <button
+                className="send-btn"
+                disabled={!freeText.trim()}
+                onClick={() => askAgent(freeText.trim())}
+                aria-label="Send"
+              >
+                →
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -745,3 +745,96 @@
 .btn-primary-eval:hover{background:#238177;}
 .btn-primary-eval:disabled{opacity:.6;cursor:not-allowed;}
 
+
+.entry-app .auth{max-width:420px;width:100%;margin:0 auto;padding-top:min(10vh,72px);}
+
+/* ───────────────────────────────────────────────────────────────
+   Accessibility, streaming chat, live preview and loading states
+   ─────────────────────────────────────────────────────────────── */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px;}
+.sidebar :focus-visible{outline-color:#65c4ac;}
+button:disabled{cursor:not-allowed;}
+[hidden]{display:none !important;}
+.chat-pane{flex:1;display:flex;flex-direction:column;overflow:hidden;height:100%;min-height:0;}
+.auth-hero-title{margin:0 0 6px;}
+.link-btn{color:var(--teal);background:none;border:0;padding:8px 0 0;font-size:12.5px;cursor:pointer;text-decoration:underline;}
+
+/* connection status in the sidebar */
+.advisor-status.offline span{background:#e0877b;}
+.advisor-status.checking span{background:#b8892b;}
+
+/* settings rows are buttons now */
+.settings-card{padding-bottom:4px;}
+button.settings-link{width:100%;border:0;border-bottom:1px solid var(--line);background:none;font-family:inherit;text-align:left;}
+.settings-link:focus-visible{background:rgba(40,151,141,0.08);}
+.btn-danger{background:var(--rust);}
+.btn-danger:disabled{opacity:.6;}
+.modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px;flex-wrap:wrap;}
+.modal-actions .btn{text-decoration:none;display:inline-flex;align-items:center;}
+.legal-heading{color:var(--ink);margin:16px 0 6px;font-size:14px;}
+.modal-body p{margin:0 0 10px;}
+.notice{background:#fbf3df;border:1px solid #d8b868;color:#6b4e12;padding:12px 14px;border-radius:8px;margin-bottom:6px;}
+.audit-list{display:grid;gap:10px;margin-top:12px;}
+.audit-row{border:1px solid var(--line);padding:10px 14px;border-radius:8px;background:var(--panel);}
+.audit-top{display:flex;justify-content:space-between;gap:10px;margin-bottom:4px;text-transform:capitalize;}
+.audit-meta{font-size:12px;color:var(--muted);}
+
+/* streaming advisor reply */
+.bubble-wrap{flex-direction:column;align-items:flex-start;gap:6px;}
+.tool-steps{list-style:none;margin:0;padding:0;display:grid;gap:3px;font-size:12px;color:var(--ink-soft);}
+.tool-step{display:flex;align-items:center;gap:7px;}
+.tool-step-mark{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--line);display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;flex-shrink:0;}
+.tool-step.running .tool-step-mark{border-color:var(--teal);border-top-color:transparent;animation:spin .8s linear infinite;}
+.tool-step.done .tool-step-mark{background:var(--teal);border-color:var(--teal);color:#fff;}
+.tool-step.failed{color:var(--rust);}
+.tool-step.failed .tool-step-mark{border-color:var(--rust);color:var(--rust);}
+@keyframes spin{to{transform:rotate(360deg);}}
+.bubble.is-streaming::after{content:"";display:inline-block;width:7px;height:14px;margin-left:3px;vertical-align:-2px;background:var(--teal);opacity:.7;animation:blink 1s steps(2) infinite;}
+@keyframes blink{50%{opacity:0;}}
+.bubble-note{color:var(--muted);font-size:12px;}
+.bubble-error{font-size:12.5px;color:var(--rust);display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.bubble-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);}
+.bubble-meta{font-family:'IBM Plex Mono',monospace;}
+.source-list summary{cursor:pointer;color:var(--ink-soft);}
+.source-list ul{margin:6px 0 0;padding-left:18px;}
+.stop-btn{background:var(--rust);font-size:12px;}
+
+/* live preview in Profile */
+.profile-editor{grid-column:1 / -1;}
+.editor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px 14px;}
+.editor-grid label{display:grid;gap:5px;font-size:12px;color:var(--muted);align-content:start;}
+.editor-input{display:flex;align-items:center;border:1px solid var(--line);border-radius:8px;background:var(--paper);padding:0 10px;}
+.editor-input:focus-within{border-color:var(--teal);}
+.editor-input input{flex:1;min-width:0;border:0;background:none;padding:10px 0 10px 4px;font:14px 'IBM Plex Mono',monospace;color:var(--ink);outline:none;}
+.has-error .editor-input{border-color:var(--rust);}
+.field-error{color:var(--rust);font-size:11.5px;}
+.preview-panel{margin-top:16px;padding:14px 16px;border-radius:10px;background:var(--teal-soft);display:grid;gap:8px;transition:opacity .15s;}
+.preview-panel.is-updating{opacity:.6;}
+.preview-row{display:grid;grid-template-columns:130px 1fr auto;gap:10px;align-items:baseline;font-size:13px;}
+.preview-row span:first-child{color:var(--ink-soft);}
+.preview-note{margin:2px 0 0;font-size:12.5px;color:var(--ink-soft);line-height:1.5;}
+.delta{font:11px 'IBM Plex Mono',monospace;}
+.delta.up{color:var(--teal);}
+.delta.down{color:var(--rust);}
+.editor-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:16px;}
+.editor-ok{margin-top:12px;font-size:12.5px;color:var(--teal);}
+.editor-actions .btn:disabled{opacity:.45;}
+@media(max-width:520px){.preview-row{grid-template-columns:1fr;gap:2px;}}
+
+/* loading skeletons */
+.skeleton{background:linear-gradient(90deg,#ebeae3 25%,#f5f4ef 37%,#ebeae3 63%);background-size:400% 100%;animation:shimmer 1.4s ease infinite;border-radius:12px;}
+.skeleton-title{height:28px;width:180px;margin-bottom:18px;}
+.skeleton-card{height:92px;}
+.skeleton-card.tall{height:150px;margin-bottom:12px;}
+@keyframes shimmer{from{background-position:100% 50%;}to{background-position:0 50%;}}
+.dash-empty-steps{list-style:none;padding:0;margin:0;}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important;}
+}
+.card.flush{padding:0;overflow:clip;}
+.editor-goal{margin:0 0 14px;}
+.mobile-brand h1{font-family:'Fraunces',serif;font-size:17px;font-weight:500;margin:0;line-height:1.2;}
+.mobile-brand .status{font-size:11px;color:var(--muted);}
+.dash-title{margin-top:0;}

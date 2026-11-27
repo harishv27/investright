@@ -1,351 +1,273 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
+import Modal from "../components/Modal";
+import ProfileEditor from "../components/ProfileEditor";
+import { fieldLabel, inr } from "../lib/format";
 
-export default function Profile({ mood, setMood, onLogout, onRestart }) {
+const ISSUES_URL = "https://github.com/harishv27/investright/issues";
+
+const FAQ = [
+  {
+    q: "How is my capacity score worked out?",
+    a: "It is a 0 to 100 score from three things: how many months of expenses your savings cover (up to six, worth 45 points), how much of your income is left after expenses (up to half of it, worth 35 points) and how much you plan to invest each month (up to a quarter of income, worth 20 points). Below 40 is Limited, below 70 is Resilient, and 70 or more is Strong.",
+  },
+  {
+    q: "Why was my risk level lowered?",
+    a: "Your questionnaire answers measure willingness. Capacity measures what your finances can absorb. If willingness is higher than capacity, the recommendation is capped: Limited capacity caps anything above Conservative, and Resilient capacity caps Aggressive at Moderate. Your overview shows both results.",
+  },
+  {
+    q: "What happens to a payslip I upload?",
+    a: "The file itself is not kept. The server stores the text it read (first 5,000 characters), each value it found and how confident the extraction was. Nothing changes your profile until you press Confirm on a value. Confirmed and pending values are listed in the evidence ledger.",
+  },
+  {
+    q: "Where do the fund categories come from?",
+    a: "A fixed table that pairs your guarded risk level with your time horizon (under five years is short, five or more is long). The AI advisor cannot change it. When Fin names specific funds, they come from a live search of listed schemes and are examples, not endorsements.",
+  },
+  {
+    q: "How do I redo the questionnaire?",
+    a: "Use Restart conversation on this page. It clears the chat on this device and walks you through the questions again. Your saved profile is replaced when you finish.",
+  },
+  {
+    q: "Which languages work?",
+    a: "The conversation, voice input and read-aloud are available in English, Tamil, Malayalam and Kannada. Voice depends on what your browser supports.",
+  },
+];
+
+function Section({ title, children }) {
+  return (
+    <>
+      <h4 className="legal-heading">{title}</h4>
+      {children}
+    </>
+  );
+}
+
+export default function Profile({ mood, setMood, dashboard, onProfileChanged, onLogout, onRestart }) {
   const [profile, setProfile] = useState(null);
   const [user, setUser] = useState(null);
   const [evidence, setEvidence] = useState([]);
-  const [notifOn, setNotifOn] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [activeModal, setActiveModal] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const closeModal = useCallback(() => setActiveModal(null), []);
 
   useEffect(() => {
-    // Fetch independently so a missing profile doesn't hide user details
-    api.getUser().then(setUser).catch(() => setUser(null));
+    // Fetched independently so a missing profile doesn't hide the account details.
+    api.getUser().then(setUser).catch((e) => setLoadError(e.message));
     api.getProfile().then(setProfile).catch(() => setProfile(null));
     api.getEvidence().then(setEvidence).catch(() => setEvidence([]));
   }, []);
 
-  const [activeModal, setActiveModal] = useState(null);
-  const [supportSent, setSupportSent] = useState(false);
-  const [supportMsg, setSupportMsg] = useState("");
-  const [toneFeedback, setToneFeedback] = useState("");
-
-  const handleToneChange = (val) => {
-    setMood(val);
-    localStorage.setItem("fin_advisor_tone", val);
-    setToneFeedback(`✓ Advisor tone set to ${val === "straight" ? "Straightforward" : "Encouraging"}`);
-    setTimeout(() => setToneFeedback(""), 2500);
+  const handleSaved = async (next) => {
+    setProfile(next);
+    await onProfileChanged();
   };
 
-  const handleDeleteAccount = () => {
-    if (window.confirm("⚠️ Are you sure you want to delete your account and clear all local financial records? This action cannot be undone.")) {
-      localStorage.clear();
-      if (onLogout) onLogout();
-      window.location.reload();
+  const confirmRestart = () => {
+    if (window.confirm("Restart the conversation? This clears the chat on this device and asks the questions again.")) onRestart();
+  };
+
+  const deleteAccount = async () => {
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await api.deleteAccount();
+      onLogout();
+    } catch (e) {
+      setDeleteError(e.message);
+      setDeleting(false);
     }
   };
 
-  const handleSendSupport = (e) => {
-    e.preventDefault();
-    setSupportSent(true);
-    setTimeout(() => {
-      setSupportSent(false);
-      setSupportMsg("");
-      setActiveModal(null);
-    }, 2000);
-  };
+  const confirmedCount = evidence.filter((item) => item.confirmed).length;
 
   return (
     <div className="profile-screen">
-      <div className="dash-title">Profile & Settings</div>
+      <h2 className="dash-title">Profile &amp; settings</h2>
+      {loadError && <div className="auth-error" role="alert">Could not load your account details: {loadError}</div>}
 
-      <div className="card" style={{ padding: 0, overflow: "hidden" }}>
+      <div className="card flush">
         <div className="prof-row"><span className="k">Name</span><span className="v">{user?.full_name || "Not provided"}</span></div>
-        <div className="prof-row"><span className="k">Email</span><span className="v">{user?.email || "Not available"}</span></div>
+        <div className="prof-row"><span className="k">Email</span><span className="v">{user?.email || "…"}</span></div>
         <div className="prof-row"><span className="k">Age</span><span className="v">{user?.age ? `${user.age} years` : "Not provided"}</span></div>
-        <div className="prof-row"><span className="k">Member since</span><span className="v">{user?.created_at ? new Date(user.created_at).toLocaleDateString("en-IN") : "Not available"}</span></div>
+        <div className="prof-row"><span className="k">Member since</span><span className="v">{user?.created_at ? new Date(user.created_at).toLocaleDateString("en-IN") : "…"}</span></div>
       </div>
+
+      {profile ? (
+        <ProfileEditor profile={profile} saved={dashboard} onSaved={handleSaved} />
+      ) : (
+        <div className="card">
+          <h3>Your numbers</h3>
+          <p className="rec-text">You haven't finished your profile yet. Chat with Fin to set it up, then you can adjust the numbers here and see the effect live.</p>
+        </div>
+      )}
 
       <div className="card evidence-ledger" id="evidence-section">
         <div className="section-heading">
           <h3>Evidence ledger</h3>
-          <span className="planner-badge">{evidence.filter((item) => item.confirmed).length} confirmed</span>
+          <span className="planner-badge">{confirmedCount} of {evidence.length} confirmed</span>
         </div>
-        {evidence.length ? evidence.slice(0, 8).map((item) => (
-          <div className="evidence-ledger-row" key={item.id}>
-            <div><strong>{item.field_name.replaceAll("_", " ")}</strong><span>{item.filename} · {Math.round(item.confidence * 100)}% extraction confidence</span></div>
-            <div className={item.confirmed ? "evidence-confirmed" : "evidence-pending"}>{item.confirmed ? "Confirmed" : "Review"}</div>
-          </div>
-        )) : <p className="portfolio-empty">Upload a payslip or statement in Ask Fin to create your first evidence record.</p>}
+        {evidence.length ? (
+          evidence.slice(0, 8).map((item) => (
+            <div className="evidence-ledger-row" key={item.id}>
+              <div>
+                <strong>{fieldLabel(item.field_name)}</strong>
+                <span>
+                  {item.filename} · {Math.round(item.confidence * 100)}% extraction confidence
+                  {item.confirmed && item.confirmed_value != null ? ` · confirmed as ${inr(item.confirmed_value)}` : ` · read as ${inr(item.extracted_value)}`}
+                </span>
+              </div>
+              <div className={item.confirmed ? "evidence-confirmed" : "evidence-pending"}>{item.confirmed ? "Confirmed" : "Needs review"}</div>
+            </div>
+          ))
+        ) : (
+          <p className="portfolio-empty">Upload a payslip or statement in Ask Fin to create your first evidence record.</p>
+        )}
+        {evidence.length > 8 && (
+          <button className="link-btn" onClick={() => setActiveModal("evidence")}>See all {evidence.length} records</button>
+        )}
       </div>
 
-      {profile && (
-        <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-          <div className="prof-row"><span className="k">Monthly income</span><span className="v">₹{profile.income.toLocaleString("en-IN")}</span></div>
-          <div className="prof-row"><span className="k">Monthly expenses</span><span className="v">₹{profile.expenses.toLocaleString("en-IN")}</span></div>
-          <div className="prof-row"><span className="k">Current savings</span><span className="v">₹{profile.savings.toLocaleString("en-IN")}</span></div>
-          <div className="prof-row"><span className="k">Planned investment</span><span className="v">₹{profile.planned_investment.toLocaleString("en-IN")}</span></div>
-          <div className="prof-row"><span className="k">Goal</span><span className="v">{profile.goal}</span></div>
-          <div className="prof-row"><span className="k">Horizon</span><span className="v">{profile.horizon_years} yrs</span></div>
-        </div>
-      )}
-
-      {/* ADVISOR TONE: Fully Functional */}
       <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-          <h3 style={{ margin: 0 }}>Advisor tone</h3>
-          {toneFeedback && (
-            <span style={{ fontSize: "11.5px", color: "var(--teal)", fontWeight: 600 }}>{toneFeedback}</span>
-          )}
+        <div className="section-heading"><h3>Advisor tone</h3></div>
+        <div className="mood-opts" role="radiogroup" aria-label="Advisor tone">
+          {[["straight", "Straightforward"], ["encourage", "Encouraging"]].map(([value, label]) => (
+            <button
+              key={value}
+              role="radio"
+              aria-checked={mood === value}
+              className={`mood-btn ${mood === value ? "selected" : ""}`}
+              onClick={() => setMood(value)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="mood-opts">
-          <button
-            className={`mood-btn ${mood === "straight" ? "selected" : ""}`}
-            onClick={() => handleToneChange("straight")}
-          >
-            Straightforward
-          </button>
-          <button
-            className={`mood-btn ${mood === "encourage" ? "selected" : ""}`}
-            onClick={() => handleToneChange("encourage")}
-          >
-            Encouraging
-          </button>
-        </div>
-        <p style={{ margin: "10px 0 0", fontSize: "12px", color: "var(--muted)", lineHeight: 1.4 }}>
+        <p className="planner-note" aria-live="polite">
           {mood === "encourage"
-            ? "🌟 Encouraging: Fin uses a warm coaching style with motivational milestones and celebratory progress tips."
-            : "🎯 Straightforward: Fin delivers direct, concise numbers and analytical institutional summaries."}
+            ? "Fin uses a warmer coaching voice. The numbers it quotes don't change."
+            : "Fin keeps answers short and to the numbers."}
         </p>
       </div>
 
-      {/* SUPPORT & LEGAL: Fully Functional Links */}
-      <div className="card" style={{ paddingBottom: 4 }}>
-        <h3>Support & legal</h3>
-        <div className="settings-link" onClick={() => setActiveModal("faq")}>
-          <span>Help & FAQ</span><span className="chev">›</span>
-        </div>
-        <div className="settings-link" onClick={() => setActiveModal("support")}>
-          <span>Contact support</span><span className="chev">›</span>
-        </div>
-        <div className="settings-link" onClick={() => setActiveModal("privacy")}>
-          <span>Privacy policy</span><span className="chev">›</span>
-        </div>
-        <div className="settings-link" onClick={() => setActiveModal("terms")}>
-          <span>Terms of service</span><span className="chev">›</span>
-        </div>
-        <div className="settings-link" onClick={() => setActiveModal("evidence")}>
-          <span>Data and evidence</span><span className="chev">›</span>
-        </div>
+      <div className="card settings-card">
+        <h3>About &amp; support</h3>
+        {[["faq", "Help and FAQ"], ["support", "Report a problem"], ["privacy", "Privacy"], ["terms", "Terms and disclaimer"], ["evidence", "Data and evidence audit trail"]].map(([id, label]) => (
+          <button key={id} className="settings-link" onClick={() => setActiveModal(id)}>
+            <span>{label}</span><span className="chev" aria-hidden="true">›</span>
+          </button>
+        ))}
       </div>
 
       <div className="card">
-        <h3>Reset</h3>
-        <p className="rec-text" style={{ marginBottom: 12 }}>
-          Start over and chat through your profile again.
-        </p>
-        <button className="btn btn-block" onClick={onRestart}>Restart conversation</button>
+        <h3>Start over</h3>
+        <p className="rec-text" style={{ marginBottom: 12 }}>Clear the chat on this device and answer the questions again.</p>
+        <button className="btn btn-block" onClick={confirmRestart}>Restart conversation</button>
       </div>
 
-      <div className="card" style={{ paddingBottom: 4 }}>
-        <div className="settings-link" onClick={onLogout}><span>Log out</span><span className="chev">›</span></div>
-        <div className="settings-link danger" onClick={handleDeleteAccount}>
-          <span>Delete account & data</span><span className="chev">›</span>
-        </div>
+      <div className="card settings-card">
+        <button className="settings-link" onClick={onLogout}><span>Sign out</span><span className="chev" aria-hidden="true">›</span></button>
+        <button className="settings-link danger" onClick={() => setActiveModal("delete")}>
+          <span>Delete account and data</span><span className="chev" aria-hidden="true">›</span>
+        </button>
       </div>
 
-      {/* ─── MODALS ─────────────────────────────────────────────── */}
-
-      {/* 1. Help & FAQ Modal */}
       {activeModal === "faq" && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Help & Frequently Asked Questions</h3>
-              <button className="modal-close-btn" onClick={() => setActiveModal(null)}>✕</button>
-            </div>
-            <div className="modal-body">
-              <div className="faq-list">
-                <details className="faq-item" open>
-                  <summary>How does Fin calculate my investment capacity?</summary>
-                  <p>
-                    Fin evaluates your net monthly income, subtracts your recurring living expenses, and verifies whether you possess a 6-month liquid emergency fund. Your remaining surplus determines your monthly SIP capacity.
-                  </p>
-                </details>
-                <details className="faq-item">
-                  <summary>Is my uploaded payslip or financial statement safe?</summary>
-                  <p>
-                    Yes. Documents are processed ephemerally using cloud AI vision solely to parse earnings and deductions. They are never sold to advertisers or stored in plain-text format.
-                  </p>
-                </details>
-                <details className="faq-item">
-                  <summary>What mutual fund categories does InvestRight recommend?</summary>
-                  <p>
-                    Based on your SEBI-calibrated risk tier:
-                    <br />• <strong>Conservative:</strong> Liquid Funds, Arbitrage & High-yield Fixed Deposits.
-                    <br />• <strong>Moderate:</strong> Balanced Advantage & Nifty 50 Index Funds.
-                    <br />• <strong>Aggressive:</strong> Multi-Cap, Flexi-Cap & Mid-Cap Growth Equity Funds.
-                  </p>
-                </details>
-                <details className="faq-item">
-                  <summary>How do I change my risk profile?</summary>
-                  <p>
-                    You can click <strong>Restart conversation</strong> below to re-take the risk tolerance questionnaire or tell Fin in Ask Fin chat: <em>"Update my risk tolerance to moderate"</em>.
-                  </p>
-                </details>
-                <details className="faq-item">
-                  <summary>Does Fin support regional voice recognition?</summary>
-                  <p>
-                    Yes! Fin supports native speech recognition and audio synthesis in Tamil (தமிழ்), Malayalam (മലയാളം), Kannada (ಕನ್ನಡ), and English.
-                  </p>
-                </details>
-              </div>
-            </div>
+        <Modal title="Help and FAQ" onClose={closeModal}>
+          <div className="faq-list">
+            {FAQ.map((item, i) => (
+              <details className="faq-item" key={item.q} open={i === 0}>
+                <summary>{item.q}</summary>
+                <p>{item.a}</p>
+              </details>
+            ))}
           </div>
-        </div>
+        </Modal>
       )}
 
-      {/* 2. Contact Support Modal */}
       {activeModal === "support" && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Contact Customer Support</h3>
-              <button className="modal-close-btn" onClick={() => setActiveModal(null)}>✕</button>
-            </div>
-            <div className="modal-body">
-              <div className="support-grid">
-                <div className="support-card">
-                  <strong>Email Support</strong>
-                  <span>support@investright.ai</span>
-                </div>
-                <div className="support-card">
-                  <strong>Helpline (Toll-Free)</strong>
-                  <span>1800-INVEST-FIN</span>
-                </div>
-              </div>
-
-              {supportSent ? (
-                <div style={{ textAlign: "center", padding: "20px", color: "var(--teal)", fontWeight: 600 }}>
-                  ✓ Your support ticket has been received. Our team will contact you within 2 hours!
-                </div>
-              ) : (
-                <form onSubmit={handleSendSupport}>
-                  <label style={{ display: "block", fontSize: "12px", color: "var(--muted)", marginBottom: 6 }}>
-                    Describe your question or issue:
-                  </label>
-                  <textarea
-                    rows="4"
-                    className="feedback-textarea"
-                    required
-                    placeholder="E.g. I have a question regarding my recommended asset allocation..."
-                    value={supportMsg}
-                    onChange={(e) => setSupportMsg(e.target.value)}
-                  />
-                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 14 }}>
-                    <button type="button" className="btn-outline" onClick={() => setActiveModal(null)}>
-                      Cancel
-                    </button>
-                    <button type="submit" className="btn">
-                      Submit Ticket →
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
+        <Modal title="Report a problem" onClose={closeModal}>
+          <p>InvestRight is a personal project, so there is no support desk or helpline. The best way to reach the author is to open an issue on GitHub. Please leave out any real financial figures.</p>
+          <div className="modal-actions">
+            <a className="btn" href={ISSUES_URL} target="_blank" rel="noreferrer">Open an issue ↗</a>
+            <button className="btn-outline" onClick={() => { closeModal(); }}>Close</button>
           </div>
-        </div>
+        </Modal>
       )}
 
-      {/* 3. Privacy Policy Modal */}
       {activeModal === "privacy" && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Privacy & Data Protection Policy</h3>
-              <button className="modal-close-btn" onClick={() => setActiveModal(null)}>✕</button>
-            </div>
-            <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
-              <p><strong>Last Updated: September 2026</strong></p>
-              <p>InvestRight ("we", "our") is committed to protecting your financial privacy. This policy outlines how your information is handled:</p>
-              
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>1. Zero Data Selling Guarantee</h4>
-              <p>We do not sell, rent, or trade your personal or financial data to any third parties, brokers, or advertisers under any circumstances.</p>
-
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>2. Document & OCR Processing</h4>
-              <p>Images and PDF payslips uploaded to Fin are extracted using secure encrypted vision pipelines solely to identify your income and deductions. Documents require your explicit confirmation before being bound to your profile.</p>
-
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>3. Data Storage & Encryption</h4>
-              <p>User credentials and authentication tokens use industry-standard bcrypt hashing and JSON Web Tokens (JWT). Financial facts are stored in enterprise-grade PostgreSQL with TLS 1.3 encryption in transit.</p>
-
-              <div style={{ textAlign: "right", marginTop: 20 }}>
-                <button className="btn" onClick={() => setActiveModal(null)}>I Understand</button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Modal title="Privacy" onClose={closeModal}>
+          <Section title="What is stored">
+            <p>Your name, email and age; a bcrypt hash of your password (never the password); your profile figures; your questionnaire answers; your chat history; and the evidence ledger described below.</p>
+          </Section>
+          <Section title="Uploaded documents">
+            <p>The file is read and then discarded. The server keeps the extracted text (up to 5,000 characters), the values it found and their confidence. For images and scans, the picture is sent to Groq's vision model to read the text; PDFs with a text layer are read on the server.</p>
+          </Section>
+          <Section title="The AI advisor">
+            <p>To answer a question, your profile figures, your latest risk result and a few relevant earlier messages are sent to Groq. Your email address is not sent. Every number in an answer comes from the app's own calculations.</p>
+          </Section>
+          <Section title="Deleting your data">
+            <p>Delete account and data removes your account, profile, assessments, portfolio, chat history and evidence from the server. Survey answers you submitted are kept without your name or email.</p>
+          </Section>
+          <div className="modal-actions"><button className="btn" onClick={closeModal}>Close</button></div>
+        </Modal>
       )}
 
-      {/* 4. Terms of Service Modal */}
       {activeModal === "terms" && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Terms of Service & Regulatory Disclaimer</h3>
-              <button className="modal-close-btn" onClick={() => setActiveModal(null)}>✕</button>
-            </div>
-            <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
-              <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", padding: "12px 14px", borderRadius: 8, color: "#92400e", marginBottom: 14 }}>
-                <strong>⚠️ SEBI Compliance Notice:</strong> Fin is an AI-powered financial wellness and education assistant. Fin does not execute trades or provide SEBI-registered individualized portfolio management.
-              </div>
-              
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>1. Market Risk Disclaimer</h4>
-              <p>Mutual fund investments and equity allocations are subject to market risks. Past performance does not guarantee future results. Please read all scheme-related documents carefully before investing.</p>
-
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>2. Educational & Planning Utility</h4>
-              <p>Calculations such as savings rates, emergency runway, and compound SIP projections are provided strictly for budgeting and planning purposes.</p>
-
-              <h4 style={{ color: "var(--ink)", margin: "14px 0 6px" }}>3. User Responsibility</h4>
-              <p>You are responsible for ensuring that income and expense figures submitted reflect your authentic financial situation.</p>
-
-              <div style={{ textAlign: "right", marginTop: 20 }}>
-                <button className="btn" onClick={() => setActiveModal(null)}>Accept & Close</button>
-              </div>
-            </div>
+        <Modal title="Terms and disclaimer" onClose={closeModal}>
+          <div className="notice">
+            <strong>Not financial advice.</strong> InvestRight is a decision-support and education tool. It is not a SEBI-registered adviser, does not place trades and does not manage portfolios.
           </div>
-        </div>
+          <Section title="Market risk">
+            <p>Investments are subject to market risk and returns are never guaranteed. Past performance does not predict future results. Check fees, taxes and scheme documents with the provider before investing.</p>
+          </Section>
+          <Section title="Illustrations">
+            <p>Savings rates, capacity scores and SIP projections are planning aids based only on the numbers you enter. The goal planner assumes a constant return that real markets will not deliver.</p>
+          </Section>
+          <Section title="Your inputs">
+            <p>Results are only as good as the figures you provide or confirm. Extracted document values are suggestions until you confirm them.</p>
+          </Section>
+          <div className="modal-actions"><button className="btn" onClick={closeModal}>Close</button></div>
+        </Modal>
       )}
 
-      {/* 5. Data and Evidence Ledger Modal */}
       {activeModal === "evidence" && (
-        <div className="modal-backdrop" onClick={() => setActiveModal(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Data & Evidence Audit Trail</h3>
-              <button className="modal-close-btn" onClick={() => setActiveModal(null)}>✕</button>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: "0 0 14px", fontSize: "13px", color: "var(--muted)" }}>
-                Auditable record of uploaded payslips, salary certificates, and confirmation statuses.
-              </p>
-              {evidence.length ? (
-                <div style={{ display: "grid", gap: 10 }}>
-                  {evidence.map((item) => (
-                    <div key={item.id} style={{ border: "1px solid var(--line)", padding: "10px 14px", borderRadius: 8, background: "var(--panel)" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                        <strong style={{ textTransform: "capitalize" }}>{item.field_name.replaceAll("_", " ")}</strong>
-                        <span style={{ fontSize: "11px", color: item.confirmed ? "var(--teal)" : "#b45309", fontWeight: 600 }}>
-                          {item.confirmed ? "✓ Verified by User" : "⏳ Pending Confirmation"}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: "12px", color: "var(--muted)" }}>
-                        File: {item.filename} • Confidence: {Math.round(item.confidence * 100)}%
-                      </div>
-                    </div>
-                  ))}
+        <Modal title="Data and evidence audit trail" onClose={closeModal}>
+          <p>Every value read from an uploaded document, with the file it came from, how confident the extraction was and whether you confirmed it.</p>
+          {evidence.length ? (
+            <div className="audit-list">
+              {evidence.map((item) => (
+                <div key={item.id} className="audit-row">
+                  <div className="audit-top">
+                    <strong>{fieldLabel(item.field_name)}</strong>
+                    <span className={item.confirmed ? "evidence-confirmed" : "evidence-pending"}>{item.confirmed ? "Confirmed" : "Needs review"}</span>
+                  </div>
+                  <div className="audit-meta">
+                    {item.filename} · {Math.round(item.confidence * 100)}% confidence · read as {inr(item.extracted_value)}
+                    {item.confirmed && item.confirmed_value != null && ` · confirmed as ${inr(item.confirmed_value)}`}
+                    {" · "}{new Date(item.created_at).toLocaleDateString("en-IN")}
+                  </div>
                 </div>
-              ) : (
-                <div style={{ textAlign: "center", padding: "30px 10px", color: "var(--muted)" }}>
-                  No uploaded evidence records yet. Upload a payslip or bank statement in Ask Fin chat to create your first auditable record.
-                </div>
-              )}
-              <div style={{ textAlign: "right", marginTop: 20 }}>
-                <button className="btn" onClick={() => setActiveModal(null)}>Done</button>
-              </div>
+              ))}
             </div>
+          ) : (
+            <p className="portfolio-empty">No evidence yet. Upload a payslip or statement in Ask Fin to create the first record.</p>
+          )}
+          <div className="modal-actions"><button className="btn" onClick={closeModal}>Close</button></div>
+        </Modal>
+      )}
+
+      {activeModal === "delete" && (
+        <Modal title="Delete your account?" onClose={deleting ? () => {} : closeModal}>
+          <p>This permanently removes your account, profile, risk assessments, portfolio, chat history and evidence from the server. It cannot be undone.</p>
+          {deleteError && <div className="auth-error" role="alert">{deleteError}</div>}
+          <div className="modal-actions">
+            <button className="btn-outline" onClick={closeModal} disabled={deleting}>Keep my account</button>
+            <button className="btn btn-danger" onClick={deleteAccount} disabled={deleting}>{deleting ? "Deleting…" : "Delete everything"}</button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
 }
-

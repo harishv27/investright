@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
+import { inr } from "../lib/format";
+import { planGoal } from "../lib/finance";
 
 const RISK_COLORS = {
   Conservative: "#1F6F5C",
@@ -23,7 +25,19 @@ function StatCard({ label, value, sub, accent }) {
   );
 }
 
-export default function Dashboard({ data, onRefresh }) {
+function DashboardSkeleton() {
+  return (
+    <div className="dash-screen" aria-busy="true" aria-label="Loading your overview">
+      <div className="skeleton skeleton-title" />
+      <div className="skeleton skeleton-card tall" />
+      <div className="stat-row"><div className="skeleton skeleton-card" /><div className="skeleton skeleton-card" /></div>
+      <div className="stat-row"><div className="skeleton skeleton-card" /><div className="skeleton skeleton-card" /></div>
+      <div className="skeleton skeleton-card tall" />
+    </div>
+  );
+}
+
+export default function Dashboard({ data, status, onRefresh, onStartChat }) {
   const [portfolio, setPortfolio] = useState(null);
   const [showHoldingForm, setShowHoldingForm] = useState(false);
   const [holding, setHolding] = useState({
@@ -61,24 +75,46 @@ export default function Dashboard({ data, onRefresh }) {
     finally { setSavingHolding(false); }
   };
 
-  const deleteHolding = async (id) => { await api.deleteHolding(id); await refreshPortfolio(); };
+  // Remove the row straight away and put it back if the server says no.
+  const deleteHolding = async (id) => {
+    const before = portfolio;
+    setPortfolio((p) => p && { ...p, holdings: p.holdings.filter((h) => h.id !== id) });
+    try {
+      await api.deleteHolding(id);
+      await refreshPortfolio();
+    } catch (error) {
+      setPortfolio(before);
+      setPortfolioError(`Could not delete that holding: ${error.message}`);
+    }
+  };
 
-  // ── Empty state ──────────────────────────────────────────────────────────────
   if (!data) {
+    if (status === "loading") return <DashboardSkeleton />;
+    if (status === "error") {
+      return (
+        <div className="dash-screen">
+          <div className="dash-empty-state">
+            <div className="dash-empty-title">We couldn't load your overview</div>
+            <p className="dash-empty-sub">The server didn't answer. Check your connection and try again.</p>
+            <button className="btn" onClick={onRefresh}>Try again</button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="dash-screen">
         <div className="dash-empty-state">
-          <div className="dash-empty-icon">🌱</div>
-          <div className="dash-empty-title">Your dashboard is getting ready!</div>
+          <div className="dash-empty-icon" aria-hidden="true">🌱</div>
+          <div className="dash-empty-title">Your overview starts with a short chat</div>
           <p className="dash-empty-sub">
-            Chat with Fin to share your income, expenses and risk preferences — your
-            personalised financial snapshot will appear here.
+            Tell Fin about your income, expenses and comfort with risk. Your snapshot appears here as soon as you finish.
           </p>
-          <div className="dash-empty-steps">
-            <div className="dash-step"><span>1</span> Share your income &amp; expenses</div>
-            <div className="dash-step"><span>2</span> Answer 4 risk questions</div>
-            <div className="dash-step"><span>3</span> Get your investment match</div>
-          </div>
+          <ol className="dash-empty-steps">
+            <li className="dash-step"><span>1</span> Share your income and expenses</li>
+            <li className="dash-step"><span>2</span> Answer four risk questions</li>
+            <li className="dash-step"><span>3</span> See your investment match</li>
+          </ol>
+          <button className="btn" style={{ marginTop: 20 }} onClick={onStartChat}>Start the chat →</button>
         </div>
       </div>
     );
@@ -86,47 +122,35 @@ export default function Dashboard({ data, onRefresh }) {
 
   const {
     monthly_savings, savings_rate_pct, expense_ratio_pct, investment_capacity,
-    risk_score, risk_category, recommended_category, recommendation_rationale,
+    risk_score, risk_max_score, risk_category, recommended_category, recommendation_rationale,
     recommendation_history, capacity_score, capacity_category, emergency_months,
     capacity_guidance, evidence_count, decision_risk_category, decision_risk_explanation,
+    income, expenses,
   } = data;
 
-  // Goal planner calc
-  const goalTarget    = Number(goalInputs.target) || 0;
-  const goalYears     = Number(goalInputs.years) || 0;
-  const annualReturn  = (Number(goalInputs.returnRate) || 0) / 100;
-  const monthlySIP    = Number(goalInputs.monthly) || investment_capacity || 0;
-  const months        = goalYears * 12;
-  const monthlyRate   = annualReturn / 12;
-  const futureValue   = months > 0
-    ? monthlyRate === 0
-      ? monthlySIP * months
-      : monthlySIP * ((Math.pow(1 + monthlyRate, months) - 1) / monthlyRate)
-    : 0;
-  const requiredMonthly = months > 0
-    ? monthlyRate === 0
-      ? goalTarget / months
-      : goalTarget * monthlyRate / (Math.pow(1 + monthlyRate, months) - 1)
-    : 0;
+  const monthlySIP = Number(goalInputs.monthly) || investment_capacity || 0;
+  const { corpus: futureValue, requiredSip: requiredMonthly } = planGoal({
+    target: Number(goalInputs.target) || 0,
+    years: Number(goalInputs.years) || 0,
+    annualReturnPct: Number(goalInputs.returnRate) || 0,
+    monthlySip: monthlySIP,
+  });
 
   const color = RISK_COLORS[risk_category] || "#1F6F5C";
-  const pct   = risk_score ? risk_score / 25 : 0;
+  const pct   = risk_score && risk_max_score ? risk_score / risk_max_score : 0;
   const circ  = 2 * Math.PI * 15.5;
 
   const savingsHealth = savings_rate_pct >= 30 ? "excellent" : savings_rate_pct >= 20 ? "good" : savings_rate_pct >= 10 ? "ok" : "low";
   const savingsHint   = { excellent: "Excellent! 🌟", good: "Good job! 👍", ok: "Room to improve", low: "Let's work on this" };
 
-  const incomeEst = savings_rate_pct > 0 ? (monthly_savings * 100) / savings_rate_pct : 0;
-  const expensesEst = incomeEst > 0 ? incomeEst - monthly_savings : 0;
-
   return (
     <div className="dash-screen">
-      <div className="dash-title">Your snapshot</div>
+      <h2 className="dash-title">Your snapshot</h2>
 
       {/* ── Key stats & Cashflow ── */}
       <div className="card cashflow-card">
         <h3>Monthly cashflow</h3>
-        <div className="cashflow-bar-wrap">
+        <div className="cashflow-bar-wrap" role="img" aria-label={`Expenses are ${expense_ratio_pct}% of income`}>
           <div className="cashflow-bar">
             <div className="cashflow-bar-spent" style={{ width: `${Math.min(100, expense_ratio_pct)}%` }}></div>
             <div className="cashflow-bar-saved" style={{ width: `${Math.max(0, 100 - expense_ratio_pct)}%` }}></div>
@@ -134,10 +158,10 @@ export default function Dashboard({ data, onRefresh }) {
           <div className="cashflow-labels">
             <div>
               <span className="dot spent"></span> Expenses
-              <strong>₹{Math.round(expensesEst).toLocaleString("en-IN")}</strong>
+              <strong>{inr(expenses)}</strong>
             </div>
             <div style={{ textAlign: "right" }}>
-              <strong>₹{Math.round(incomeEst).toLocaleString("en-IN")}</strong>
+              <strong>{inr(income)}</strong>
               Income <span className="dot saved"></span>
             </div>
           </div>
@@ -147,7 +171,7 @@ export default function Dashboard({ data, onRefresh }) {
       <div className="stat-row">
         <StatCard
           label="Monthly savings"
-          value={`₹${Math.round(monthly_savings).toLocaleString("en-IN")}`}
+          value={inr(monthly_savings)}
           sub={savingsHint[savingsHealth]}
           accent
         />
@@ -160,7 +184,7 @@ export default function Dashboard({ data, onRefresh }) {
       <div className="stat-row">
         <StatCard
           label="Free to invest"
-          value={`₹${Math.round(investment_capacity).toLocaleString("en-IN")}`}
+          value={inr(investment_capacity)}
           sub="After planned SIP"
         />
         <StatCard
@@ -190,7 +214,7 @@ export default function Dashboard({ data, onRefresh }) {
               <div className="gauge-cat-big" style={{ color }}>
                 {RISK_EMOJI[risk_category]} {risk_category}
               </div>
-              <div className="gauge-sub">Willingness score {risk_score} / 25</div>
+              <div className="gauge-sub">Willingness score {risk_score} / {risk_max_score}</div>
             </div>
           </div>
           {decision_risk_category && decision_risk_category !== risk_category && (
@@ -245,7 +269,7 @@ export default function Dashboard({ data, onRefresh }) {
       <div className="card portfolio-card">
         <div className="section-heading">
           <h3>Portfolio tracker</h3>
-          <button className="mini-btn" onClick={() => setShowHoldingForm((v) => !v)}>
+          <button className="mini-btn" aria-expanded={showHoldingForm} onClick={() => setShowHoldingForm((v) => !v)}>
             {showHoldingForm ? "✕ Close" : "+ Add holding"}
           </button>
         </div>
@@ -255,10 +279,10 @@ export default function Dashboard({ data, onRefresh }) {
             <div className="portfolio-total-row">
               <div>
                 <span className="label">Current value</span>
-                <strong>₹{Math.round(portfolio.current_value).toLocaleString("en-IN")}</strong>
+                <strong>{inr(portfolio.current_value)}</strong>
               </div>
               <div className={portfolio.return_amount >= 0 ? "portfolio-gain" : "portfolio-loss"}>
-                {portfolio.return_amount >= 0 ? "+" : "-"}₹{Math.abs(Math.round(portfolio.return_amount)).toLocaleString("en-IN")} ({portfolio.return_pct}%)
+                {portfolio.return_amount >= 0 ? "+" : "-"}{inr(Math.abs(portfolio.return_amount))} ({portfolio.return_pct}%)
               </div>
             </div>
             <div className="holding-list">
@@ -266,7 +290,7 @@ export default function Dashboard({ data, onRefresh }) {
                 <div className="holding-row" key={item.id}>
                   <div>
                     <strong>{item.name}</strong>
-                    <span>{item.asset_type} · Invested ₹{Math.round(item.invested_amount).toLocaleString("en-IN")}</span>
+                    <span>{item.asset_type} · Invested {inr(item.invested_amount)}</span>
                   </div>
                   <div className={item.return_amount >= 0 ? "portfolio-gain" : "portfolio-loss"}>
                     {item.return_pct}%{" "}
@@ -282,12 +306,12 @@ export default function Dashboard({ data, onRefresh }) {
           </div>
         )}
 
-        {portfolioError && <div className="auth-error">{portfolioError}</div>}
+        {portfolioError && <div className="auth-error" role="alert">{portfolioError}</div>}
 
         {showHoldingForm && (
           <form className="holding-form" onSubmit={addHolding}>
-            <input required placeholder="Investment name (e.g. Axis Bluechip Fund)" value={holding.name} onChange={(e) => setHolding({ ...holding, name: e.target.value })} />
-            <select value={holding.asset_type} onChange={(e) => setHolding({ ...holding, asset_type: e.target.value })}>
+            <input required aria-label="Investment name" placeholder="Investment name (e.g. Axis Bluechip Fund)" value={holding.name} onChange={(e) => setHolding({ ...holding, name: e.target.value })} />
+            <select aria-label="Asset type" value={holding.asset_type} onChange={(e) => setHolding({ ...holding, asset_type: e.target.value })}>
               <option>Mutual fund</option>
               <option>Stock</option>
               <option>ETF</option>
@@ -295,8 +319,8 @@ export default function Dashboard({ data, onRefresh }) {
               <option>Gold</option>
               <option>Other</option>
             </select>
-            <input required min="1" type="number" placeholder="Amount invested (₹)" value={holding.invested_amount} onChange={(e) => setHolding({ ...holding, invested_amount: e.target.value })} />
-            <input required min="0" type="number" placeholder="Current value (₹)" value={holding.current_value} onChange={(e) => setHolding({ ...holding, current_value: e.target.value })} />
+            <input required min="1" type="number" aria-label="Amount invested in rupees" placeholder="Amount invested (₹)" value={holding.invested_amount} onChange={(e) => setHolding({ ...holding, invested_amount: e.target.value })} />
+            <input required min="0" type="number" aria-label="Current value in rupees" placeholder="Current value (₹)" value={holding.current_value} onChange={(e) => setHolding({ ...holding, current_value: e.target.value })} />
             <button className="btn btn-block" disabled={savingHolding}>
               {savingHolding ? "Adding…" : "Add to portfolio →"}
             </button>
@@ -340,11 +364,11 @@ export default function Dashboard({ data, onRefresh }) {
         <div className="goal-result">
           <div>
             <span className="label">Estimated corpus</span>
-            <strong>₹{Math.round(futureValue).toLocaleString("en-IN")}</strong>
+            <strong>{inr(futureValue)}</strong>
           </div>
           <div>
             <span className="label">Required monthly SIP</span>
-            <strong>₹{Math.round(requiredMonthly).toLocaleString("en-IN")}</strong>
+            <strong>{inr(requiredMonthly)}</strong>
           </div>
         </div>
         <p className="planner-note">
@@ -372,11 +396,11 @@ export default function Dashboard({ data, onRefresh }) {
 
       {/* ── How Fin works ── */}
       <div className="card how-card">
-        <h3>🔍 How Fin got here</h3>
+        <h3>How these numbers are produced</h3>
         <p style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.65, margin: 0 }}>
-          Every number above comes from <strong>deterministic calculations</strong>, not AI guesses.
-          The risk category, savings rate, capacity score — all computed from the numbers you provided.
-          Ask Fin in the Chat tab for a plain-language breakdown and it'll show exactly which tools it used.
+          Every figure above comes from <strong>fixed calculations</strong>, not AI guesses:
+          the risk category, savings rate and capacity score are computed from the numbers you provided.
+          Ask Fin for a plain-language breakdown and it shows which calculations it ran and which sources it used.
         </p>
       </div>
     </div>
