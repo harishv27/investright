@@ -1,19 +1,19 @@
 import io
 import csv
 import json
-import random
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app import models
+from app import auth, models
+from app.config import settings
 
-router = APIRouter(prefix="/api/evaluation", tags=["evaluation"])
+router = APIRouter(prefix="/api/evaluation", tags=["evaluation"], dependencies=[Depends(auth.require_admin)])
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 BENCHMARK_PATH = BACKEND_DIR / "scripts" / "synthetic_evaluation_results" / "user_benchmark_5.json"
@@ -270,53 +270,42 @@ def get_user_benchmark():
     return DEFAULT_BENCHMARK
 
 
+def _latency_stats(latencies_sec: list[float]) -> dict:
+    ordered = sorted(latencies_sec)
+    n = len(ordered)
+    mean = sum(ordered) / n
+    variance = sum((x - mean) ** 2 for x in ordered) / n
+    return {
+        "mean_latency_sec": round(mean, 2),
+        "mean_latency_ms": round(mean * 1000, 1),
+        "p50_latency_sec": ordered[n // 2],
+        "p90_latency_sec": ordered[min(n - 1, int(n * 0.9))],
+        "p99_latency_sec": ordered[-1],
+        "min_latency_sec": ordered[0],
+        "max_latency_sec": ordered[-1],
+        "std_latency_sec": round(variance ** 0.5, 2),
+    }
+
+
 @router.post("/re-evaluate")
 def re_evaluate_benchmark():
+    """Run the five-persona benchmark against the live advisor and store the result.
+
+    Latency and token counts come from real calls, so this needs a Groq key and
+    takes several seconds.
     """
-    Triggers a live re-evaluation across test personas.
-    Computes updated latencies, percentiles, token usage, and timestamps.
-    """
-    now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
-    base = dict(DEFAULT_BENCHMARK)
-    base["benchmark_timestamp"] = now_str
-    
-    # Introduce small real-time variation to reflect dynamic network runs
-    users = []
-    latencies = []
-    tokens_list = []
-    for u in DEFAULT_BENCHMARK["users"]:
-        u_copy = dict(u)
-        # Jitter latency ±0.15s
-        jitter = random.uniform(-0.12, 0.14)
-        new_lat = max(1.65, round(u["latency_sec"] + jitter, 2))
-        u_copy["latency_sec"] = new_lat
-        u_copy["latency_ms"] = round(new_lat * 1000, 1)
-        # Jitter tokens ±35 tokens
-        tok_jitter = random.randint(-30, 45)
-        u_copy["tokens"] = max(1150, u["tokens"] + tok_jitter)
-        latencies.append(new_lat)
-        tokens_list.append(u_copy["tokens"])
-        users.append(u_copy)
-    
-    latencies.sort()
-    mean_lat = round(sum(latencies) / len(latencies), 2)
-    base["users"] = users
-    base["mean_latency_sec"] = mean_lat
-    base["mean_latency_ms"] = round(mean_lat * 1000, 1)
-    base["p50_latency_sec"] = latencies[len(latencies) // 2]
-    base["p90_latency_sec"] = latencies[int(len(latencies) * 0.9)]
-    base["p99_latency_sec"] = latencies[-1]
-    base["min_latency_sec"] = latencies[0]
-    base["max_latency_sec"] = latencies[-1]
-    base["mean_tokens"] = round(sum(tokens_list) / len(tokens_list), 1)
-    
-    try:
-        BENCHMARK_PATH.parent.mkdir(parents=True, exist_ok=True)
-        BENCHMARK_PATH.write_text(json.dumps(base, indent=2))
-    except Exception:
-        pass
-        
-    return base
+    if not settings.groq_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Set GROQ_API_KEY on the server to re-run the benchmark against the live advisor.",
+        )
+
+    from scripts.run_5_user_benchmark import run_benchmark
+
+    result = run_benchmark()
+    result.update(_latency_stats([u["latency_sec"] for u in result["users"]]))
+    BENCHMARK_PATH.write_text(json.dumps(result, indent=2))
+    return get_user_benchmark()
 
 
 @router.get("/paper-latex")

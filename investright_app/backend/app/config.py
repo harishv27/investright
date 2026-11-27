@@ -13,7 +13,16 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173"
 
+    # The admin account unlocks the evaluation and feedback views. Nothing is
+    # seeded unless both values are set.
+    admin_email: str = ""
+    admin_password: str = ""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @property
+    def admin_identity(self) -> str:
+        return self.admin_email.strip().lower()
 
     @property
     def cors_origin_list(self) -> list[str]:

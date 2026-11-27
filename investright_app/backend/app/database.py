@@ -17,26 +17,27 @@ def ensure_schema():
         with engine.begin() as connection:
             connection.execute(text("ALTER TABLE users ADD COLUMN full_name VARCHAR"))
 
-    # Seed admin user if not present or ensure password is admin@1234
-    try:
-        from app import auth
-        from app.models import User
-        with SessionLocal() as session:
-            for admin_ident in ("admin", "admin@investright.com"):
-                admin_user = session.query(User).filter(User.email == admin_ident).first()
-                if not admin_user:
-                    admin_user = User(
-                        email=admin_ident,
-                        full_name="Administrator",
-                        hashed_password=auth.hash_password("admin@1234"),
-                        age=30,
-                    )
-                    session.add(admin_user)
-                else:
-                    admin_user.hashed_password = auth.hash_password("admin@1234")
-            session.commit()
-    except Exception as e:
-        print(f"Admin seeding notice: {e}")
+    seed_admin()
+
+
+def seed_admin():
+    """Create (or refresh) the admin account from ADMIN_EMAIL / ADMIN_PASSWORD."""
+    if not (settings.admin_identity and settings.admin_password):
+        return
+    from app import auth
+    from app.models import User
+
+    with SessionLocal() as session:
+        admin = session.query(User).filter(User.email == settings.admin_identity).first()
+        if admin is None:
+            session.add(User(
+                email=settings.admin_identity,
+                full_name="Administrator",
+                hashed_password=auth.hash_password(settings.admin_password),
+            ))
+        elif not auth.verify_password(settings.admin_password, admin.hashed_password):
+            admin.hashed_password = auth.hash_password(settings.admin_password)
+        session.commit()
 
 
 def get_db():

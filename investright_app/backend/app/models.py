@@ -3,6 +3,7 @@ from datetime import datetime
 from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, JSON, Text
 from sqlalchemy.orm import relationship
 
+from app.config import settings
 from app.database import Base
 
 
@@ -16,15 +17,17 @@ class User(Base):
     age = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    profile = relationship("FinancialProfile", back_populates="user", uselist=False)
-    risk_assessments = relationship("RiskAssessment", back_populates="user")
-    recommendations = relationship("Recommendation", back_populates="user")
-    portfolio_holdings = relationship("PortfolioHolding", back_populates="user")
-    conversations = relationship("Conversation", back_populates="user")
+    profile = relationship("FinancialProfile", back_populates="user", uselist=False, cascade="all, delete-orphan")
+    risk_assessments = relationship("RiskAssessment", back_populates="user", cascade="all, delete-orphan")
+    recommendations = relationship("Recommendation", back_populates="user", cascade="all, delete-orphan")
+    portfolio_holdings = relationship("PortfolioHolding", back_populates="user", cascade="all, delete-orphan")
+    conversations = relationship("Conversation", back_populates="user", cascade="all, delete-orphan")
+    evidence = relationship("FinancialEvidence", back_populates="user", cascade="all, delete-orphan")
 
     @property
     def is_admin(self) -> bool:
-        return (self.email or "").lower() in ("admin", "admin@investright.com", "admin@gmail.com")
+        admin = settings.admin_identity
+        return bool(admin) and (self.email or "").strip().lower() == admin
 
 
 class FinancialProfile(Base):
@@ -118,7 +121,7 @@ class FinancialEvidence(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     confirmed_at = Column(DateTime, nullable=True)
 
-    user = relationship("User")
+    user = relationship("User", back_populates="evidence")
 
 
 class UserFeedback(Base):

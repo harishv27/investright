@@ -12,12 +12,10 @@ router = APIRouter(prefix="/api/feedback", tags=["feedback"])
 def get_current_user_safe(authorization: Optional[str] = Header(default=None), db: Session = Depends(get_db)):
     if not authorization or not authorization.startswith("Bearer "):
         return None
-    token = authorization.split(" ")[1]
-    try:
-        email = auth.decode_access_token(token)
-        return db.query(models.User).filter(models.User.email == email).first()
-    except Exception:
+    email = auth.decode_access_token(authorization.split(" ", 1)[1])
+    if not email:
         return None
+    return db.query(models.User).filter(models.User.email == email).first()
 
 
 @router.post("", response_model=schemas.FeedbackResponse)
@@ -28,8 +26,8 @@ def submit_feedback(
 ):
     feedback = models.UserFeedback(
         user_id=current_user.id if current_user else None,
-        user_email=current_user.email if current_user else "anonymous@user.com",
-        user_name=current_user.full_name if current_user and current_user.full_name else (current_user.email if current_user else "Verified User"),
+        user_email=current_user.email if current_user else None,
+        user_name=(current_user.full_name or current_user.email) if current_user else "Anonymous",
         overall_rating=payload.overall_rating,
         voice_feature_rating=payload.voice_feature_rating,
         text_chat_rating=payload.text_chat_rating,
@@ -49,7 +47,10 @@ def submit_feedback(
 
 
 @router.get("/summary", response_model=schemas.FeedbackSummaryResponse)
-def get_feedback_summary(db: Session = Depends(get_db)):
+def get_feedback_summary(
+    db: Session = Depends(get_db),
+    _admin: models.User = Depends(auth.require_admin),
+):
     feedbacks = db.query(models.UserFeedback).order_by(models.UserFeedback.created_at.desc()).all()
     count = len(feedbacks)
     if count == 0:
@@ -84,5 +85,8 @@ def get_feedback_summary(db: Session = Depends(get_db)):
 
 
 @router.get("", response_model=list[schemas.FeedbackResponse])
-def list_feedbacks(db: Session = Depends(get_db)):
+def list_feedbacks(
+    db: Session = Depends(get_db),
+    _admin: models.User = Depends(auth.require_admin),
+):
     return db.query(models.UserFeedback).order_by(models.UserFeedback.created_at.desc()).limit(100).all()

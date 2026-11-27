@@ -30,6 +30,22 @@ def update_current_user_details(
     return current_user
 
 
+@router.delete("/me", status_code=204)
+def delete_current_user(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    """Permanently remove the account and everything stored against it."""
+    if current_user.is_admin:
+        raise HTTPException(status_code=400, detail="The admin account cannot be deleted from the app")
+    # Survey answers are kept, but detached from the person who gave them.
+    db.query(models.UserFeedback).filter(models.UserFeedback.user_id == current_user.id).update(
+        {"user_id": None, "user_email": None, "user_name": None}
+    )
+    db.delete(current_user)
+    db.commit()
+
+
 @router.post("/signup", response_model=schemas.TokenResponse)
 def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
     existing = db.query(models.User).filter(models.User.email == payload.email).first()
@@ -53,10 +69,9 @@ def signup(payload: schemas.SignupRequest, db: Session = Depends(get_db)):
 @router.post("/login", response_model=schemas.TokenResponse)
 def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     ident = payload.email.strip().lower()
-    user = db.query(models.User).filter(
-        (models.User.email == ident) |
-        (models.User.email == ("admin@investright.com" if ident == "admin" else ident))
-    ).first()
+    if ident == "admin" and settings.admin_identity:
+        ident = settings.admin_identity
+    user = db.query(models.User).filter(models.User.email == ident).first()
     if not user or not auth.verify_password(payload.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
